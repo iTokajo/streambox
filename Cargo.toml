@@ -1,6 +1,6 @@
 [package]
 name = "streambox"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Native multi-stream viewer and clip editor for Twitch"
 license = "MIT"
