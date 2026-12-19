@@ -1,7 +1,7 @@
 # Streambox
 
 Watch several [Twitch](https://www.twitch.tv) streams at once, hear the one you pick, and cut your own
-clips, without Twitch's clip tool or an account. A native desktop app for macOS, Linux and Windows,
+clips without Twitch's clip tool. Works signed out; log in to chat and earn channel points. A native desktop app for macOS, Linux and Windows,
 written in Rust with [Slint](https://slint.dev); no webview, no Electron.
 
 Not affiliated with or endorsed by Twitch.
@@ -16,10 +16,17 @@ Not affiliated with or endorsed by Twitch.
   the pane shows 480p). Ad breaks are left out.
 - **Clip studio**: press **Clip** on a stream to freeze all buffers at that moment, then trim on a
   timeline (frame steps, in/out handles, preview loop, "last 15/30/60 s").
+- **Layouts with a live preview**: a clip is a 16:9, 9:16 or 1:1 canvas of layers, each an area you pick
+  from a buffer, placed anywhere: facecam on top + gameplay below for Shorts, two channels side by
+  side or stacked, picture-in-picture. Presets, drag to move/resize, Source view to pick the area.
+- **Multi-POV**: every stream open when you press Clip is grabbed at that moment; layers from different
+  channels line up by wall-clock time (ad breaks accounted for), with ±0.1 s / ±1 s nudges and a choice
+  of whose audio to use.
+- **Join several moments** into one clip (segments from one or more buffers).
 - **Exports** with the bundled ffmpeg: MP4 (fast keyframe copy or precise re-encode), WebM, GIF,
-  audio; 16:9, vertical 9:16 or square with a crop box you drag on the video; size and speed.
-- **Multi-POV clips**: two channels from the same moment, lined up by wall-clock time, side by side
-  or stacked into one 9:16 video.
+  audio; size and speed.
+- **Log in** (optional) with a code at twitch.tv/activate: chat, Following, and watch-time credit with
+  channel points (bonus chests claimed for you).
 - **Clips from past broadcasts**: open any VOD from a channel page and cut a range of it.
 - Browse live channels and categories, search channels/streams/categories, channel pages with past
   broadcasts, local favorites in the left rail (no sign-in).
@@ -38,7 +45,10 @@ Clips are saved to `~/Movies/Streambox` (macOS), `~/Videos/Streambox` (Linux, Wi
 
 Streambox talks to the same endpoints the twitch.tv website uses (its GraphQL API with the web
 player's public client id, and the usher HLS service), plays streams with libmpv, records the HLS
-segments of open streams for the replay buffer, and reads chat anonymously over IRC. Signed-out
+segments of open streams for the replay buffer, and reads chat anonymously over IRC.
+Signing in uses the device-code flow of Twitch's own TV app (Streambox never sees your password);
+while signed in, Streambox plays streams as you and sends Twitch's "minute watched" reports for at most
+two streams that are actually playing, which is what credits watch time and channel points. Signed-out
 viewers see Twitch's ads; Streambox does not remove them (ad segments are only left out of clips).
 Twitch's Terms of Service restrict automated access and downloading; this is an unofficial client,
 used at your own risk. Clips are for your own use: respect the streamers' rights.
@@ -96,7 +106,8 @@ Icons: `scripts/make-icons.py --from art.png` (or `--letter X --color '#hex'`) r
 | Settings and sign-in | `~/Library/Application Support/streambox` | `~/.config/streambox` | `%APPDATA%\streambox` |
 | Image cache, replay buffers | `~/Library/Caches/streambox` | `~/.cache/streambox` | `%LOCALAPPDATA%\streambox` |
 
-Everything stays on your computer. No account, no telemetry.
+Everything stays on your computer: the sign-in token (if you log in) is in the settings file, readable
+only by your user. No telemetry.
 
 ## Third-party software
 

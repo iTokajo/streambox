@@ -2,7 +2,7 @@
 // given (properties and models) and reports what the user did (callbacks).
 // Row kinds and sizes are the contract with src/main.rs: change both together.
 
-import { Button, LineEdit, ListView, Slider, AboutSlint } from "std-widgets.slint";
+import { Button, LineEdit, ListView, Slider, AboutSlint, ScrollView } from "std-widgets.slint";
 import "fonts/Inter-Regular.ttf";
 import "fonts/Inter-SemiBold.ttf";
 import "fonts/Inter-Bold.ttf";
@@ -87,6 +87,25 @@ export struct ChatLine {
 export struct ClipData {
     name: string,
     meta: string,
+}
+
+// One layer of a clip's layout: an area of a buffer (c*) in an area of the output (d*), as fractions.
+export struct LayerData {
+    label: string,
+    frame: image,
+    has-frame: bool,
+    iw: int,
+    ih: int,
+    cx: float,
+    cy: float,
+    cw: float,
+    ch: float,
+    dx: float,
+    dy: float,
+    dw: float,
+    dh: float,
+    selected: bool,
+    audio: bool,
 }
 
 export struct SourceData {
@@ -902,8 +921,19 @@ component Studio inherits Rectangle {
     in property <float> in-point;
     in property <float> out-point;
     in property <bool> looping;
-    in property <[string]> combine-options;
     in property <bool> can-copy;
+    // Layout (compose.rs)
+    in property <[LayerData]> layers;
+    in property <float> canvas-aspect: 1.7778;
+    in property <int> canvas;
+    in property <int> selected-layer;
+    in property <[string]> addable;
+    in property <string> nudge-text;
+    in property <bool> can-nudge;
+    in property <float> cover-start;
+    in property <float> cover-end;
+    in property <bool> multi-layer;
+    in-out property <int> view-mode: 0;
     in property <float> progress: -1;
     in property <string> export-status;
     in property <[ClipData]> clips;
@@ -912,13 +942,9 @@ component Studio inherits Rectangle {
     in property <[SourceData]> segments;
     in property <string> segments-total;
     in-out property <int> fmt: 0;
-    in-out property <int> frame-kind: 0;
-    in-out property <float> crop-x: 0.5;
     in-out property <int> cut: 1;
     in-out property <int> size: 0;
     in-out property <int> speed: 1;
-    in-out property <int> combine: 0;
-    in-out property <int> combine-layout: 0;
     in-out property <string> clip-name;
     callback pick(int);
     callback seek(float);
@@ -943,6 +969,19 @@ component Studio inherits Rectangle {
     callback add-segment();
     callback remove-segment(int);
     callback pick-segment(int);
+    callback canvas-changed(int);
+    callback layer-select(int);
+    callback layer-move(int, float, float);
+    callback layer-resize(int, float, float);
+    callback crop-move(int, float, float);
+    callback crop-resize(int, float);
+    callback layer-add(int);
+    callback layer-duplicate();
+    callback layer-remove(int);
+    callback layer-raise(int);
+    callback layer-audio(int);
+    callback nudge(float);
+    callback preset(int);
 
     pure function fmt-time(t: float) -> string {
         if (t < 0) { return "–"; }
@@ -974,62 +1013,167 @@ component Studio inherits Rectangle {
             }
             player := Rectangle {
                 vertical-stretch: 1;
-                background: black;
+                background: #000000;
                 border-radius: 6px;
                 clip: true;
                 changed width => { root.area(self.width, self.height); }
                 changed height => { root.area(self.width, self.height); }
                 init => { root.area(self.width, self.height); }
-                property <length> dw: min(self.width, self.height * root.aspect);
-                property <length> dh: self.dw / root.aspect;
-                property <length> ox: (self.width - self.dw) / 2;
-                property <length> oy: (self.height - self.dh) / 2;
-                // The crop box of a 9:16 or square export, or one channel of a stacked multi-POV clip.
-                property <float> crop-ratio: root.combine > 0 ? (root.combine-layout == 1 ? 9 / 8 : 0) : root.frame-kind == 1 ? 9 / 16 : root.frame-kind == 2 ? 1 : 0;
-                property <length> cw: min(self.dw, self.dh * self.crop-ratio);
-                if root.has-frame: Image { width: parent.width; height: parent.height; source: root.frame; image-fit: contain; }
-                if !root.has-frame: Text { text: root.title == "" ? "No clip source yet" : root.placeholder; color: Theme.dim; font-size: 16px; }
-                pta := TouchArea {
-                    mouse-cursor: parent.crop-ratio > 0 ? MouseCursor.ew-resize : MouseCursor.pointer;
-                    clicked => { if (parent.crop-ratio == 0) { root.toggle-play(); } }
-                    moved => {
-                        if (self.pressed && parent.crop-ratio > 0 && parent.dw > parent.cw) {
-                            root.crop-x = clamp((self.mouse-x - parent.ox - parent.cw / 2) / (parent.dw - parent.cw), 0, 1);
+                // The output canvas, fitted into the player area.
+                property <length> cw: min(self.width - 24px, (self.height - 24px) * root.canvas-aspect);
+                property <length> chh: self.cw / root.canvas-aspect;
+                property <length> cx0: (self.width - self.cw) / 2;
+                property <length> cy0: (self.height - self.chh) / 2;
+                property <LayerData> sel: root.selected-layer < root.layers.length ? root.layers[root.selected-layer] : { iw: 1920, ih: 1080 };
+                if root.layers.length == 0: Text { text: root.title == "" ? "No clip source yet" : root.placeholder; color: Theme.dim; font-size: 16px; }
+
+                // Output view: every layer where it goes; drag to move, corner to resize.
+                if root.view-mode == 0 && root.layers.length > 0: Rectangle {
+                    x: player.cx0;
+                    y: player.cy0;
+                    width: player.cw;
+                    height: player.chh;
+                    background: #101012;
+                    clip: true;
+                    for l[i] in root.layers: Rectangle {
+                        x: l.dx * parent.width;
+                        y: l.dy * parent.height;
+                        width: l.dw * parent.width;
+                        height: l.dh * parent.height;
+                        clip: true;
+                        accessible-role: button;
+                        accessible-label: "Layer " + l.label;
+                        accessible-action-default => { root.layer-select(i); }
+                        if l.has-frame: Image {
+                            width: parent.width;
+                            height: parent.height;
+                            source: l.frame;
+                            source-clip-x: l.cx * l.iw;
+                            source-clip-y: l.cy * l.ih;
+                            source-clip-width: max(1, l.cw * l.iw);
+                            source-clip-height: max(1, l.ch * l.ih);
+                            image-fit: cover;
+                        }
+                        if !l.has-frame: Text { text: l.label; color: Theme.dim; }
+                        lta := TouchArea {
+                            mouse-cursor: move;
+                            pointer-event(e) => { if (e.kind == PointerEventKind.down) { root.layer-select(i); } }
+                            moved => {
+                                if (self.pressed) {
+                                    root.layer-move(i, l.dx + (self.mouse-x - self.pressed-x) / player.cw, l.dy + (self.mouse-y - self.pressed-y) / player.chh);
+                                }
+                            }
+                        }
+                        Rectangle {
+                            border-width: l.selected ? 2px : 1px;
+                            border-color: l.selected ? Theme.accent-text : #ffffff40;
+                        }
+                        // Resize handle (bottom right).
+                        if l.selected: Rectangle {
+                            x: parent.width - 16px;
+                            y: parent.height - 16px;
+                            width: 16px;
+                            height: 16px;
+                            background: Theme.accent;
+                            accessible-role: slider;
+                            accessible-label: "Resize layer " + l.label;
+                            rta := TouchArea {
+                                mouse-cursor: nwse-resize;
+                                moved => {
+                                    if (self.pressed) {
+                                        root.layer-resize(i, l.dw + (self.mouse-x - self.pressed-x) / player.cw, l.dh + (self.mouse-y - self.pressed-y) / player.chh);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-                if player.crop-ratio > 0: Rectangle {
-                    x: parent.ox + (parent.dw - parent.cw) * root.crop-x;
-                    y: parent.oy;
-                    width: parent.cw;
-                    height: parent.dh;
-                    border-width: 2px;
-                    border-color: Theme.accent-text;
-                    background: Theme.accent.with-alpha(0.12);
+
+                // Source view: the selected layer's whole buffer, with the picked area.
+                if root.view-mode == 1 && root.layers.length > 0: srcview := Rectangle {
+                    property <float> ia: player.sel.iw / max(1, player.sel.ih);
+                    property <length> sw: min(player.width - 24px, (player.height - 24px) * self.ia);
+                    property <length> sh: self.sw / self.ia;
+                    x: (player.width - self.sw) / 2;
+                    y: (player.height - self.sh) / 2;
+                    width: self.sw;
+                    height: self.sh;
+                    if player.sel.has-frame: Image { width: parent.width; height: parent.height; source: player.sel.frame; image-fit: fill; }
+                    // Dim what isn't picked.
+                    Rectangle { x: 0; y: 0; width: parent.width; height: player.sel.cy * parent.height; background: #000000a0; }
+                    Rectangle { x: 0; y: (player.sel.cy + player.sel.ch) * parent.height; width: parent.width; height: parent.height - self.y; background: #000000a0; }
+                    Rectangle { x: 0; y: player.sel.cy * parent.height; width: player.sel.cx * parent.width; height: player.sel.ch * parent.height; background: #000000a0; }
+                    Rectangle {
+                        x: (player.sel.cx + player.sel.cw) * parent.width;
+                        y: player.sel.cy * parent.height;
+                        width: parent.width - self.x;
+                        height: player.sel.ch * parent.height;
+                        background: #000000a0;
+                    }
+                    Rectangle {
+                        x: player.sel.cx * parent.width;
+                        y: player.sel.cy * parent.height;
+                        width: player.sel.cw * parent.width;
+                        height: player.sel.ch * parent.height;
+                        border-width: 2px;
+                        border-color: Theme.accent-text;
+                        accessible-role: slider;
+                        accessible-label: "Picked area of " + player.sel.label;
+                        crop-ta := TouchArea {
+                            mouse-cursor: move;
+                            moved => {
+                                if (self.pressed) {
+                                    root.crop-move(root.selected-layer, player.sel.cx + (self.mouse-x - self.pressed-x) / srcview.width, player.sel.cy + (self.mouse-y - self.pressed-y) / srcview.height);
+                                }
+                            }
+                        }
+                        Rectangle {
+                            x: parent.width - 16px;
+                            y: parent.height - 16px;
+                            width: 16px;
+                            height: 16px;
+                            background: Theme.accent;
+                            accessible-role: slider;
+                            accessible-label: "Resize picked area";
+                            TouchArea {
+                                mouse-cursor: nwse-resize;
+                                moved => {
+                                    if (self.pressed) {
+                                        root.crop-resize(root.selected-layer, player.sel.cw + (self.mouse-x - self.pressed-x) / srcview.width);
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-                if player.crop-ratio > 0: Rectangle {
-                    x: parent.ox;
-                    y: parent.oy;
-                    width: (parent.dw - parent.cw) * root.crop-x;
-                    height: parent.dh;
-                    background: #00000099;
-                }
-                if player.crop-ratio > 0: Rectangle {
-                    x: parent.ox + (parent.dw - parent.cw) * root.crop-x + parent.cw;
-                    y: parent.oy;
-                    width: parent.dw - parent.cw - (parent.dw - parent.cw) * root.crop-x;
-                    height: parent.dh;
-                    background: #00000099;
-                }
-                if root.title != "": Rectangle {
+
+                // View switch and the source's name.
+                HorizontalLayout {
                     x: 10px;
                     y: 10px;
-                    width: tt.preferred-width + 12px;
-                    height: 22px;
-                    border-radius: 4px;
-                    background: #000000b0;
-                    tt := Text { text: root.title; color: white; font-size: 12px; font-weight: 600; }
+                    height: 30px;
+                    width: parent.width - 20px;
+                    spacing: 8px;
+                    alignment: start;
+                    Segmented {
+                        width: 200px;
+                        options: ["Output", "Source"];
+                        selected <=> root.view-mode;
+                    }
+                    if root.view-mode == 1: Text {
+                        text: "Drag the box to pick what " + player.sel.label + " shows; corner to resize";
+                        color: white;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    if root.view-mode == 0 && root.layers.length > 0: Text {
+                        text: "Drag a layer to move it; corner to resize";
+                        color: #ffffffb0;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
                 }
+                if root.view-mode == 0 && root.layers.length == 0 && root.has-frame: Image { width: parent.width; height: parent.height; source: root.frame; image-fit: contain; }
             }
             // Timeline
             Rectangle {
@@ -1058,6 +1202,17 @@ component Studio inherits Rectangle {
                         border-radius: 4px;
                         background: Theme.raised;
                         property <float> d: max(root.duration, 0.001);
+                        // Outside the range every layer covers: dark.
+                        if root.multi-layer && root.cover-start > 0: Rectangle {
+                            x: 0;
+                            width: parent.width * root.cover-start / parent.d;
+                            background: #00000099;
+                        }
+                        if root.multi-layer && root.cover-end < root.duration: Rectangle {
+                            x: parent.width * root.cover-end / parent.d;
+                            width: parent.width - self.x;
+                            background: #00000099;
+                        }
                         // In/out selection
                         if root.out-point > root.in-point: Rectangle {
                             x: parent.width * root.in-point / parent.d;
@@ -1159,19 +1314,72 @@ component Studio inherits Rectangle {
                 }
             }
         }
-        // Export panel
+        // Export panel (scrolls when the layout section is long)
         Rectangle {
-            width: 320px;
+            width: 340px;
             background: Theme.panel;
             border-radius: 6px;
+            ScrollView {
             VerticalLayout {
                 padding: 16px;
+                padding-right: 20px;
                 spacing: 7px;
                 Text { text: "Export clip"; color: Theme.text; font-size: 16px; font-weight: 700; }
                 Text { text: "Format"; color: Theme.dim; font-size: 12px; font-weight: 600; }
                 Segmented { options: ["MP4", "WebM", "GIF", "Audio"]; selected <=> root.fmt; changed-to => { root.options-changed(); } }
-                Text { text: "Frame (drag the box on the video)"; color: Theme.dim; font-size: 12px; font-weight: 600; }
-                Segmented { options: ["16:9", "9:16", "1:1"]; selected <=> root.frame-kind; changed-to => { root.options-changed(); } }
+                Text { text: "Layout"; color: Theme.dim; font-size: 12px; font-weight: 600; }
+                Segmented { options: ["16:9", "9:16", "1:1"]; selected: root.canvas; changed-to(c) => { root.canvas-changed(c); } }
+                HorizontalLayout {
+                    spacing: 4px;
+                    Pill { text: "Full"; font-size: 11px; clicked => { root.preset(0); } }
+                    Pill { text: "Cam + game"; font-size: 11px; clicked => { root.preset(4); } }
+                    Pill { text: "Side by side"; font-size: 11px; clicked => { root.preset(1); } }
+                }
+                HorizontalLayout {
+                    spacing: 4px;
+                    Pill { text: "Stacked"; font-size: 11px; clicked => { root.preset(2); } }
+                    Pill { text: "Picture in picture"; font-size: 11px; clicked => { root.preset(3); } }
+                }
+                Text { text: "Layers (top last) · speaker = audio"; color: Theme.dim; font-size: 12px; font-weight: 600; }
+                for l[i] in root.layers: Rectangle {
+                    height: 28px;
+                    border-radius: 6px;
+                    background: l.selected ? Theme.accent.with-alpha(0.25) : (lra.has-hover ? Theme.hover : Theme.bg);
+                    accessible-role: button;
+                    accessible-label: "Select layer " + l.label;
+                    accessible-action-default => { root.layer-select(i); }
+                    lra := TouchArea { mouse-cursor: pointer; clicked => { root.layer-select(i); } }
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        spacing: 2px;
+                        Text { horizontal-stretch: 1; text: l.label; color: Theme.text; font-size: 12px; font-weight: 600; vertical-alignment: center; overflow: elide; }
+                        IconButton { y: 2px; size: 24px; label: l.audio ? "Audio from this layer" : "Use this layer's audio"; icon: l.audio ? Icons.volume : Icons.muted; tint: l.audio ? Theme.accent-text : Theme.dim; clicked => { root.layer-audio(i); } }
+                        IconButton { y: 2px; size: 24px; label: "Bring to front"; icon: Icons.expand; tint: Theme.dim; clicked => { root.layer-raise(i); } }
+                        IconButton { y: 2px; size: 24px; label: "Remove layer"; icon: Icons.close; tint: Theme.dim; enabled: root.layers.length > 1; clicked => { root.layer-remove(i); } }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 4px;
+                    alignment: start;
+                    Pill { text: "+ Area of this buffer"; font-size: 11px; enabled: root.layers.length > 0 && root.layers.length < 4; clicked => { root.layer-duplicate(); } }
+                    for a[k] in root.addable: Pill { text: a; font-size: 11px; enabled: root.layers.length < 4; clicked => { root.layer-add(k); } }
+                }
+                if root.addable.length == 0 && root.layers.length > 0: Text {
+                    text: "Other channels: open 2+ streams in Multi-view, then Clip; every stream's buffer is grabbed together.";
+                    color: Theme.dim;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+                if root.can-nudge: HorizontalLayout {
+                    spacing: 4px;
+                    Text { text: "Sync"; color: Theme.dim; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                    Pill { text: "−1s"; font-size: 11px; clicked => { root.nudge(-1); } }
+                    Pill { text: "−0.1"; font-size: 11px; clicked => { root.nudge(-0.1); } }
+                    Pill { text: "+0.1"; font-size: 11px; clicked => { root.nudge(0.1); } }
+                    Pill { text: "+1s"; font-size: 11px; clicked => { root.nudge(1); } }
+                    Pill { text: "Reset"; font-size: 11px; clicked => { root.nudge(0); } }
+                }
+                if root.nudge-text != "": Text { text: root.nudge-text; color: Theme.dim; font-size: 11px; }
                 Text { text: "Cut"; color: Theme.dim; font-size: 12px; font-weight: 600; }
                 Segmented {
                     options: ["Fast (keyframes)", "Precise"];
@@ -1183,15 +1391,6 @@ component Studio inherits Rectangle {
                 Segmented { options: ["Source", "1080", "720", "480"]; selected <=> root.size; changed-to => { root.options-changed(); } }
                 Text { text: "Speed"; color: Theme.dim; font-size: 12px; font-weight: 600; }
                 Segmented { options: ["0.5×", "1×", "1.5×", "2×"]; selected <=> root.speed; changed-to => { root.options-changed(); } }
-                Text { text: "Multi-POV: add a second channel"; color: Theme.dim; font-size: 12px; font-weight: 600; }
-                if root.combine-options.length > 1 && root.segments.length == 0: Segmented { options: root.combine-options; selected <=> root.combine; changed-to => { root.options-changed(); } }
-                if root.combine-options.length <= 1 || root.segments.length > 0: Text {
-                    text: root.segments.length > 0 ? "Not with joined segments." : "Open 2+ streams in Multi-view, then press Clip: every stream is grabbed at that moment and can be added here.";
-                    color: Theme.dim;
-                    font-size: 11px;
-                    wrap: word-wrap;
-                }
-                if root.combine > 0: Segmented { options: ["Side by side", "Stacked 9:16"]; selected <=> root.combine-layout; changed-to => { root.options-changed(); } }
                 Text { text: "Name"; color: Theme.dim; font-size: 12px; font-weight: 600; }
                 name-box := LineEdit { height: 32px; text <=> root.clip-name; placeholder-text: "clip name"; }
                 if root.progress < 0: Pill {
@@ -1221,7 +1420,7 @@ component Studio inherits Rectangle {
                     IconButton { label: "Open clips folder"; icon: Icons.folder; size: 28px; clicked => { root.open-folder(); } }
                 }
                 ListView {
-                    vertical-stretch: 1;
+                    height: 220px;
                     for c[i] in root.clips: Rectangle {
                         height: 44px;
                         border-radius: 4px;
@@ -1242,6 +1441,7 @@ component Studio inherits Rectangle {
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -1300,7 +1500,6 @@ export component AppWindow inherits Window {
     in property <float> studio-in: -1;
     in property <float> studio-out: -1;
     in property <bool> studio-looping;
-    in property <[string]> studio-combine-options: ["Off"];
     in property <bool> studio-can-copy: true;
     in property <float> studio-progress: -1;
     in property <string> studio-status;
@@ -1308,13 +1507,20 @@ export component AppWindow inherits Window {
     in property <[SourceData]> studio-segments;
     in property <string> studio-segments-total;
     in-out property <int> studio-fmt: 0;
-    in-out property <int> studio-frame-kind: 0;
-    in-out property <float> studio-crop-x: 0.5;
     in-out property <int> studio-cut: 1;
     in-out property <int> studio-size: 0;
     in-out property <int> studio-speed: 1;
-    in-out property <int> studio-combine: 0;
-    in-out property <int> studio-combine-layout: 0;
+    in property <bool> studio-multi-layer;
+    // Layout editor
+    in property <[LayerData]> comp-layers;
+    in property <[string]> comp-addable;
+    in property <float> comp-aspect: 1.7778;
+    in property <int> comp-canvas;
+    in property <int> comp-selected;
+    in property <string> comp-nudge-text;
+    in property <bool> comp-can-nudge;
+    in property <float> comp-cover-start;
+    in property <float> comp-cover-end;
     in-out property <string> studio-name;
 
     // Settings
@@ -1381,6 +1587,19 @@ export component AppWindow inherits Window {
     callback studio-clear();
     callback studio-discard(int);
     callback studio-back();
+    callback comp-canvas-changed(int);
+    callback comp-select(int);
+    callback comp-move(int, float, float);
+    callback comp-resize(int, float, float);
+    callback comp-crop-move(int, float, float);
+    callback comp-crop-resize(int, float);
+    callback comp-add(int);
+    callback comp-duplicate();
+    callback comp-remove(int);
+    callback comp-raise(int);
+    callback comp-set-audio(int);
+    callback comp-nudge(float);
+    callback comp-preset(int);
     callback settings-changed();
     callback login-start();
     callback login-cancel();
@@ -1624,7 +1843,29 @@ export component AppWindow inherits Window {
                         in-point: root.studio-in;
                         out-point: root.studio-out;
                         looping: root.studio-looping;
-                        combine-options: root.studio-combine-options;
+                        layers: root.comp-layers;
+                        canvas-aspect: root.comp-aspect;
+                        canvas: root.comp-canvas;
+                        selected-layer: root.comp-selected;
+                        addable: root.comp-addable;
+                        nudge-text: root.comp-nudge-text;
+                        can-nudge: root.comp-can-nudge;
+                        cover-start: root.comp-cover-start;
+                        cover-end: root.comp-cover-end;
+                        multi-layer: root.studio-multi-layer;
+                        canvas-changed(c) => { root.comp-canvas-changed(c); }
+                        layer-select(i) => { root.comp-select(i); }
+                        layer-move(i, x, y) => { root.comp-move(i, x, y); }
+                        layer-resize(i, w, h) => { root.comp-resize(i, w, h); }
+                        crop-move(i, x, y) => { root.comp-crop-move(i, x, y); }
+                        crop-resize(i, w) => { root.comp-crop-resize(i, w); }
+                        layer-add(k) => { root.comp-add(k); }
+                        layer-duplicate => { root.comp-duplicate(); }
+                        layer-remove(i) => { root.comp-remove(i); }
+                        layer-raise(i) => { root.comp-raise(i); }
+                        layer-audio(i) => { root.comp-set-audio(i); }
+                        nudge(d) => { root.comp-nudge(d); }
+                        preset(k) => { root.comp-preset(k); }
                         can-copy: root.studio-can-copy;
                         progress: root.studio-progress;
                         export-status: root.studio-status;
@@ -1632,13 +1873,9 @@ export component AppWindow inherits Window {
                         placeholder: root.status == "Demo mode: sample data, no network" ? "Demo mode: timeline only, no video" : "Loading…";
                         hint: "Press Clip on a stream in Multi-view to grab its replay buffer, or open a past broadcast from a channel page.";
                         fmt <=> root.studio-fmt;
-                        frame-kind <=> root.studio-frame-kind;
-                        crop-x <=> root.studio-crop-x;
                         cut <=> root.studio-cut;
                         size <=> root.studio-size;
                         speed <=> root.studio-speed;
-                        combine <=> root.studio-combine;
-                        combine-layout <=> root.studio-combine-layout;
                         clip-name <=> root.studio-name;
                         pick(i) => { root.studio-pick(i); }
                         seek(t) => { root.studio-seek(t); }
@@ -1768,7 +2005,7 @@ export component AppWindow inherits Window {
                     spacing: 10px;
                     Text { text: "Streambox " + root.app-version; color: Theme.text; font-size: 20px; font-weight: 700; }
                     Text {
-                        text: "Watch several Twitch streams at once and cut your own clips. An unofficial app: not affiliated with or endorsed by Twitch. Uses ffmpeg and mpv (GPL); see the licenses folder.";
+                        text: "Watch several Twitch streams at once and cut your own clips. An unofficial app: not affiliated with or endorsed by Twitch. Signing in uses Twitch's TV-app device sign-in. Uses ffmpeg and mpv (GPL); see the licenses folder.";
                         color: Theme.dim;
                         wrap: word-wrap;
                     }

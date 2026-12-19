@@ -17,50 +17,57 @@ pub enum Format {
     Audio,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Frame {
-    /// Keep the source's 16:9.
-    Original,
-    /// 9:16, a slice of the picture (crop box moved with `crop_x`).
-    Vertical,
-    Square,
+/// A rectangle as fractions (0–1) of a frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Combine {
-    None,
-    /// Second channel to the right (wide clip).
-    SideBySide,
-    /// Second channel below; each cropped to 9:8, so the clip is 9:16.
-    Stacked,
+impl Rect {
+    pub const FULL: Rect = Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 };
 }
 
+/// One layer of a composed clip: an area of a source, shown in an area of
+/// the output. The same numbers drive the studio's preview.
 #[derive(Clone, Debug)]
-pub struct Input {
-    /// A local file or an HLS URL.
+pub struct Layer {
     pub source: String,
-    /// Added to the clip's in/out points for this input (lines up multi-POV clips).
-    pub offset: f64,
+    /// Where this layer's source is at the clip's in point (seconds in its file).
+    pub start: f64,
+    pub crop: Rect,
+    pub dest: Rect,
+}
+
+/// The output canvas and its layers (bottom first).
+#[derive(Clone, Debug)]
+pub struct Compose {
+    pub width: u32,
+    pub height: u32,
+    pub layers: Vec<Layer>,
+    /// Which layer's audio the clip has.
+    pub audio: usize,
 }
 
 #[derive(Clone, Debug)]
 pub struct Spec {
-    pub inputs: Vec<Input>,
+    /// The main source: a local file or an HLS URL.
+    pub source: String,
     pub start: f64,
     pub end: f64,
     pub format: Format,
-    pub frame: Frame,
-    /// 0.0 = left edge, 1.0 = right edge of the crop box.
-    pub crop_x: f32,
     /// Copy the streams without re-encoding (cuts land on keyframes).
     pub fast: bool,
-    /// Short side of the output in pixels (0 = as recorded).
+    /// Short side of the output in pixels (0 = 1080).
     pub size: u32,
     pub speed: f64,
-    pub combine: Combine,
-    /// Several ranges joined into one clip, in order: (source, start, end).
-    /// When set, they replace `inputs`/`start`/`end` (and multi-POV).
+    /// Several ranges joined into one clip, in order: (source, start, end),
+    /// each framed by the layout's first layer.
     pub parts: Vec<(String, f64, f64)>,
+    /// The layout (layers on a canvas). None = the source as it is.
+    pub compose: Option<Compose>,
     pub out: PathBuf,
 }
 
@@ -76,11 +83,23 @@ impl Spec {
     /// Fast (stream copy) is only possible for a plain MP4 cut.
     pub fn can_copy(&self) -> bool {
         self.format == Format::Mp4
-            && self.frame == Frame::Original
             && self.size == 0
             && (self.speed - 1.0).abs() < 1e-6
-            && (self.combine == Combine::None || self.inputs.len() < 2)
-        && self.parts.is_empty()
+            && self.parts.is_empty()
+            && self.compose.is_none()
+    }
+
+    /// The layout to render: the given one, or the source filling a 16:9 frame.
+    fn layout(&self) -> Compose {
+        self.compose.clone().unwrap_or_else(|| {
+            let short = if self.size > 0 { self.size } else { 1080 };
+            Compose {
+                width: short * 16 / 9,
+                height: short,
+                layers: vec![Layer { source: self.source.clone(), start: self.start, crop: Rect::FULL, dest: Rect::FULL }],
+                audio: 0,
+            }
+        })
     }
 
     pub fn extension(&self) -> &'static str {
@@ -95,191 +114,134 @@ impl Spec {
 
 /// ffmpeg arguments for `spec` (without the program name).
 pub fn args(spec: &Spec) -> Result<Vec<String>> {
-    if !spec.parts.is_empty() {
-        return parts_args(spec);
-    }
-    if spec.inputs.is_empty() {
-        bail!("Nothing to export");
-    }
-    if spec.duration() < 0.1 {
-        bail!("Set an out point after the in point");
-    }
-    let dur = spec.duration();
-    let mut a: Vec<String> = vec!["-hide_banner".into(), "-y".into(), "-nostdin".into(), "-loglevel".into(), "error".into()];
-    a.extend(["-progress".into(), "pipe:1".into(), "-nostats".into()]);
-    let combined = spec.combine != Combine::None && spec.inputs.len() >= 2 && spec.format != Format::Audio;
-    let inputs = if combined { &spec.inputs[..2] } else { &spec.inputs[..1] };
-    for inp in inputs {
-        let ss = (spec.start + inp.offset).max(0.0);
-        a.extend(["-ss".into(), format!("{ss:.3}"), "-t".into(), format!("{dur:.3}"), "-i".into(), inp.source.clone()]);
-    }
-    let copy = spec.fast && spec.can_copy();
-    if copy {
+    if spec.parts.is_empty() && spec.compose.is_none() && spec.fast && spec.can_copy() {
+        if spec.duration() < 0.1 {
+            bail!("Set an out point after the in point");
+        }
+        let mut a: Vec<String> = vec!["-hide_banner".into(), "-y".into(), "-nostdin".into(), "-loglevel".into(), "error".into()];
+        a.extend(["-progress".into(), "pipe:1".into(), "-nostats".into()]);
+        a.extend(["-ss".into(), format!("{:.3}", spec.start.max(0.0)), "-t".into(), format!("{:.3}", spec.duration()), "-i".into(), spec.source.clone()]);
         a.extend(["-map", "0:v:0?", "-map", "0:a:0?", "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart"].map(String::from));
         a.push(spec.out.to_string_lossy().into_owned());
         return Ok(a);
     }
-    if spec.format == Format::Audio {
-        a.extend(["-vn", "-map", "0:a:0", "-c:a", "aac", "-b:a", "192k"].map(String::from));
-        if (spec.speed - 1.0).abs() > 1e-6 {
-            a.extend(["-af".into(), atempo(spec.speed)]);
-        }
-        a.push(spec.out.to_string_lossy().into_owned());
-        return Ok(a);
-    }
-
-    // Video filter graph.
-    let speed_v = if (spec.speed - 1.0).abs() > 1e-6 { format!(",setpts=PTS/{:.4}", spec.speed) } else { String::new() };
-    let cx = spec.crop_x.clamp(0.0, 1.0);
-    let mut graph = String::new();
-    let out_label;
-    if combined {
-        match spec.combine {
-            Combine::SideBySide => {
-                let h = if spec.size > 0 { even(spec.size) } else { 720 };
-                graph.push_str(&format!(
-                    "[0:v]scale=-2:{h},setsar=1[a];[1:v]scale=-2:{h},setsar=1[b];[a][b]hstack=inputs=2{speed_v}[v0]"
-                ));
-            }
-            _ => {
-                // Each channel cropped to 9:8 (same crop position), stacked → 9:16.
-                let w = if spec.size > 0 { even(spec.size) } else { 1080 };
-                let hh = even(w * 8 / 9);
-                for (i, l) in ["a", "b"].iter().enumerate() {
-                    graph.push_str(&format!(
-                        "[{i}:v]crop=min(iw\\,ih*9/8):ih:(iw-min(iw\\,ih*9/8))*{cx:.4}:0,scale={w}:{hh},setsar=1[{l}];"
-                    ));
-                }
-                graph.push_str(&format!("[a][b]vstack=inputs=2{speed_v}[v0]"));
-            }
-        }
-        out_label = "[v0]";
-    } else {
-        let crop = match spec.frame {
-            Frame::Original => String::new(),
-            Frame::Vertical => format!("crop=min(iw\\,ih*9/16):ih:(iw-min(iw\\,ih*9/16))*{cx:.4}:0,"),
-            Frame::Square => format!("crop=min(iw\\,ih):ih:(iw-min(iw\\,ih))*{cx:.4}:0,"),
-        };
-        let scale = if spec.size > 0 {
-            let s = even(spec.size);
-            match spec.frame {
-                Frame::Original => format!("scale=-2:{s},"),
-                Frame::Vertical => format!("scale={s}:{}:flags=lanczos,", even(s * 16 / 9)),
-                Frame::Square => format!("scale={s}:{s},"),
-            }
-        } else {
-            String::new()
-        };
-        graph.push_str(&format!("[0:v]{crop}{scale}setsar=1{speed_v}[v0]"));
-        out_label = "[v0]";
-    }
-    if spec.format == Format::Gif {
-        // Shareable GIFs: 12 fps, at most 480 px on the long side, own palette.
-        graph.push_str(&format!(
-            ";{out_label}fps=12,scale='if(gte(iw\\,ih)\\,min(480\\,iw)\\,-2)':'if(gte(iw\\,ih)\\,-2\\,min(480\\,ih))':flags=lanczos,split[g1][g2];[g1]palettegen=stats_mode=diff[p];[g2][p]paletteuse=dither=bayer:bayer_scale=4[vg]"
-        ));
-        a.extend(["-filter_complex".into(), graph, "-map".into(), "[vg]".into(), "-loop".into(), "0".into()]);
-        a.push(spec.out.to_string_lossy().into_owned());
-        return Ok(a);
-    }
-    a.extend(["-filter_complex".into(), graph, "-map".into(), out_label.into()]);
-    a.extend(["-map".into(), "0:a:0?".into()]);
-    if (spec.speed - 1.0).abs() > 1e-6 {
-        a.extend(["-af".into(), atempo(spec.speed)]);
-    }
-    match spec.format {
-        Format::WebM => a.extend(
-            ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-row-mt", "1", "-deadline", "good", "-cpu-used", "4", "-c:a", "libopus", "-b:a", "128k"]
-                .map(String::from),
-        ),
-        _ => a.extend(
-            ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart"]
-                .map(String::from),
-        ),
-    }
-    a.push(spec.out.to_string_lossy().into_owned());
-    Ok(a)
+    compose_args(spec, &spec.layout())
 }
 
-/// Several ranges joined: each is cut, scaled onto one canvas (sources can
-/// differ in size), joined with the concat filter, then framed like a single clip.
-fn parts_args(spec: &Spec) -> Result<Vec<String>> {
-    if spec.parts.iter().any(|p| p.2 - p.1 < 0.1) {
-        bail!("Every segment needs an out point after its in point");
-    }
-    let mut a: Vec<String> = vec!["-hide_banner".into(), "-y".into(), "-nostdin".into(), "-loglevel".into(), "error".into()];
-    a.extend(["-progress".into(), "pipe:1".into(), "-nostats".into()]);
-    for (src, start, end) in &spec.parts {
-        a.extend(["-ss".into(), format!("{:.3}", start.max(0.0)), "-t".into(), format!("{:.3}", end - start), "-i".into(), src.clone()]);
-    }
-    let n = spec.parts.len();
-    let audio_only = spec.format == Format::Audio;
-    let mut graph = String::new();
-    for i in 0..n {
-        if !audio_only {
-            graph.push_str(&format!(
-                "[{i}:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=60[v{i}];"
-            ));
-        }
-        graph.push_str(&format!("[{i}:a]aresample=48000,aformat=channel_layouts=stereo[a{i}];"));
-    }
-    for i in 0..n {
-        if !audio_only {
-            graph.push_str(&format!("[v{i}]"));
-        }
-        graph.push_str(&format!("[a{i}]"));
-    }
-    graph.push_str(&format!("concat=n={n}:v={}:a=1", if audio_only { 0 } else { 1 }));
-    graph.push_str(if audio_only { "[ac]" } else { "[vc][ac]" });
-    let tempo = (spec.speed - 1.0).abs() > 1e-6;
-    if tempo {
-        graph.push_str(&format!(";[ac]{}[ao]", atempo(spec.speed)));
-    } else {
-        graph.push_str(";[ac]anull[ao]");
-    }
-    if audio_only {
-        a.extend(["-filter_complex".into(), graph, "-map".into(), "[ao]".into()]);
-        a.extend(["-c:a", "aac", "-b:a", "192k"].map(String::from));
-        a.push(spec.out.to_string_lossy().into_owned());
-        return Ok(a);
-    }
-    // Frame, size and speed, as for a single range.
-    let cx = spec.crop_x.clamp(0.0, 1.0);
-    let crop = match spec.frame {
-        Frame::Original => String::new(),
-        Frame::Vertical => format!("crop=ih*9/16:ih:(iw-ih*9/16)*{cx:.4}:0,"),
-        Frame::Square => format!("crop=ih:ih:(iw-ih)*{cx:.4}:0,"),
-    };
-    let scale = if spec.size > 0 {
-        let s = even(spec.size);
-        match spec.frame {
-            Frame::Original => format!("scale=-2:{s},"),
-            Frame::Vertical => format!("scale={s}:{}:flags=lanczos,", even(s * 16 / 9)),
-            Frame::Square => format!("scale={s}:{s},"),
-        }
-    } else {
-        String::new()
-    };
-    let speed_v = if tempo { format!(",setpts=PTS/{:.4}", spec.speed) } else { String::new() };
-    graph.push_str(&format!(";[vc]{crop}{scale}setsar=1{speed_v}[v0]"));
+/// Video chain for one layer: crop its area, fill its region (cover), keep pixels square.
+fn layer_chain(input: usize, l: &Layer, cw: u32, ch: u32, label: &str) -> (String, u32, u32) {
+    let dx = even((l.dest.x * cw as f32).round() as u32);
+    let dy = even((l.dest.y * ch as f32).round() as u32);
+    let dw = even((l.dest.w * cw as f32).round() as u32).max(2);
+    let dh = even((l.dest.h * ch as f32).round() as u32).max(2);
+    let c = l.crop;
+    (
+        format!(
+            "[{input}:v]crop=trunc(iw*{:.5}/2)*2:trunc(ih*{:.5}/2)*2:trunc(iw*{:.5}):trunc(ih*{:.5}),scale={dw}:{dh}:force_original_aspect_ratio=increase,crop={dw}:{dh},setsar=1[{label}]",
+            c.w, c.h, c.x, c.y
+        ),
+        dx,
+        dy,
+    )
+}
+
+/// Encoder settings and the output file, shared by the composed paths.
+fn finish(a: &mut Vec<String>, spec: &Spec, graph: String, video: &str, audio: &str) {
     if spec.format == Format::Gif {
-        graph.push_str(";[v0]fps=12,scale='if(gte(iw\\,ih)\\,min(480\\,iw)\\,-2)':'if(gte(iw\\,ih)\\,-2\\,min(480\\,ih))':flags=lanczos,split[g1][g2];[g1]palettegen=stats_mode=diff[p];[g2][p]paletteuse=dither=bayer:bayer_scale=4[vg]");
-        a.extend(["-filter_complex".into(), graph, "-map".into(), "[vg]".into(), "-loop".into(), "0".into()]);
-        a.push(spec.out.to_string_lossy().into_owned());
-        return Ok(a);
-    }
-    a.extend(["-filter_complex".into(), graph, "-map".into(), "[v0]".into(), "-map".into(), "[ao]".into()]);
-    match spec.format {
-        Format::WebM => a.extend(
-            ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-row-mt", "1", "-deadline", "good", "-cpu-used", "4", "-c:a", "libopus", "-b:a", "128k"]
-                .map(String::from),
-        ),
-        _ => a.extend(
-            ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart"]
-                .map(String::from),
-        ),
+        let g = format!(
+            "{graph};[{video}]fps=12,scale='if(gte(iw\\,ih)\\,min(480\\,iw)\\,-2)':'if(gte(iw\\,ih)\\,-2\\,min(480\\,ih))':flags=lanczos,split[g1][g2];[g1]palettegen=stats_mode=diff[p];[g2][p]paletteuse=dither=bayer:bayer_scale=4[vg]"
+        );
+        a.extend(["-filter_complex".into(), g, "-map".into(), "[vg]".into(), "-loop".into(), "0".into()]);
+    } else if spec.format == Format::Audio {
+        a.extend(["-filter_complex".into(), graph, "-map".into(), format!("[{audio}]")]);
+        a.extend(["-c:a", "aac", "-b:a", "192k"].map(String::from));
+    } else {
+        a.extend(["-filter_complex".into(), graph, "-map".into(), format!("[{video}]"), "-map".into(), format!("[{audio}]")]);
+        if spec.format == Format::WebM {
+            a.extend(
+                ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-row-mt", "1", "-deadline", "good", "-cpu-used", "4", "-c:a", "libopus", "-b:a", "128k"]
+                    .map(String::from),
+            );
+        } else {
+            a.extend(
+                ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart"]
+                    .map(String::from),
+            );
+        }
     }
     a.push(spec.out.to_string_lossy().into_owned());
+}
+
+/// Layers on a canvas (one range), or joined parts framed by the first layer.
+fn compose_args(spec: &Spec, c: &Compose) -> Result<Vec<String>> {
+    if c.layers.is_empty() {
+        bail!("Nothing to export");
+    }
+    let (cw, ch) = (even(c.width).max(2), even(c.height).max(2));
+    let tempo = (spec.speed - 1.0).abs() > 1e-6;
+    let speed_v = if tempo { format!(",setpts=PTS/{:.4}", spec.speed) } else { String::new() };
+    let speed_a = if tempo { atempo(spec.speed) } else { "anull".into() };
+    let mut a: Vec<String> = vec!["-hide_banner".into(), "-y".into(), "-nostdin".into(), "-loglevel".into(), "error".into()];
+    a.extend(["-progress".into(), "pipe:1".into(), "-nostats".into()]);
+    let mut graph = String::new();
+    if spec.parts.is_empty() {
+        let dur = spec.duration();
+        if dur < 0.1 {
+            bail!("Set an out point after the in point");
+        }
+        for l in &c.layers {
+            a.extend(["-ss".into(), format!("{:.3}", l.start.max(0.0)), "-t".into(), format!("{dur:.3}"), "-i".into(), l.source.clone()]);
+        }
+        let n = c.layers.len();
+        let au = c.audio.min(n - 1);
+        if spec.format == Format::Audio {
+            graph.push_str(&format!("[{au}:a]{speed_a}[aout]"));
+        } else {
+            graph.push_str(&format!("color=c=black:s={cw}x{ch}:r=60:d={dur:.3}[b0]"));
+            for (i, l) in c.layers.iter().enumerate() {
+                let (chain, dx, dy) = layer_chain(i, l, cw, ch, &format!("l{i}"));
+                graph.push_str(&format!(";{chain};[b{i}][l{i}]overlay={dx}:{dy}:eof_action=pass[b{}]", i + 1));
+            }
+            graph.push_str(&format!(";[b{n}]null{speed_v}[vout];[{au}:a]{speed_a}[aout]"));
+        }
+    } else {
+        if spec.parts.iter().any(|p| p.2 - p.1 < 0.1) {
+            bail!("Every segment needs an out point after its in point");
+        }
+        let l0 = &c.layers[0];
+        let n = spec.parts.len();
+        for (src, start, end) in &spec.parts {
+            a.extend(["-ss".into(), format!("{:.3}", start.max(0.0)), "-t".into(), format!("{:.3}", end - start), "-i".into(), src.clone()]);
+        }
+        let video = spec.format != Format::Audio;
+        for (i, (_, start, end)) in spec.parts.iter().enumerate() {
+            if i > 0 {
+                graph.push(';');
+            }
+            if video {
+                let l = Layer { source: String::new(), start: 0.0, crop: l0.crop, dest: l0.dest };
+                let (chain, dx, dy) = layer_chain(i, &l, cw, ch, &format!("l{i}"));
+                graph.push_str(&format!(
+                    "color=c=black:s={cw}x{ch}:r=60:d={:.3}[c{i}];{chain};[c{i}][l{i}]overlay={dx}:{dy}:eof_action=pass,fps=60[v{i}];",
+                    end - start
+                ));
+            }
+            graph.push_str(&format!("[{i}:a]aresample=48000,aformat=channel_layouts=stereo[a{i}]"));
+        }
+        graph.push(';');
+        for i in 0..n {
+            if video {
+                graph.push_str(&format!("[v{i}]"));
+            }
+            graph.push_str(&format!("[a{i}]"));
+        }
+        if video {
+            graph.push_str(&format!("concat=n={n}:v=1:a=1[vc][ac];[vc]null{speed_v}[vout];[ac]{speed_a}[aout]"));
+        } else {
+            graph.push_str(&format!("concat=n={n}:v=0:a=1[ac];[ac]{speed_a}[aout]"));
+        }
+    }
+    finish(&mut a, spec, graph, "vout", "aout");
     Ok(a)
 }
 
@@ -484,35 +446,17 @@ mod tests {
 
     fn spec() -> Spec {
         Spec {
-            inputs: vec![Input { source: "in.ts".into(), offset: 0.0 }],
+            source: "in.ts".into(),
             start: 10.0,
             end: 25.5,
             format: Format::Mp4,
-            frame: Frame::Original,
-            crop_x: 0.5,
             fast: true,
             size: 0,
             speed: 1.0,
-            combine: Combine::None,
             parts: Vec::new(),
+            compose: None,
             out: "out.mp4".into(),
         }
-    }
-
-    #[test]
-    fn joined_segments() {
-        let mut s = spec();
-        s.parts = vec![("a.ts".into(), 10.0, 20.0), ("b.mp4".into(), 5.0, 8.5)];
-        assert!((s.duration() - 13.5).abs() < 1e-9);
-        assert!(!s.can_copy());
-        let a = joined(&s);
-        assert!(a.contains("-ss 10.000 -t 10.000 -i a.ts") && a.contains("-ss 5.000 -t 3.500 -i b.mp4"), "{a}");
-        assert!(a.contains("[v0][a0][v1][a1]concat=n=2:v=1:a=1[vc][ac]"), "{a}");
-        assert!(a.contains("-map [v0] -map [ao]"), "{a}");
-        s.format = Format::Audio;
-        assert!(joined(&s).contains("[a0][a1]concat=n=2:v=0:a=1[ac]"));
-        s.parts[1].2 = 5.0;
-        assert!(args(&s).is_err());
     }
 
     fn joined(s: &Spec) -> String {
@@ -527,21 +471,12 @@ mod tests {
     }
 
     #[test]
-    fn vertical_reencode() {
+    fn plain_reencode_gif_and_audio() {
         let mut s = spec();
-        s.frame = Frame::Vertical;
-        s.size = 1080;
-        s.crop_x = 0.25;
+        s.fast = false;
+        s.size = 720;
         let a = joined(&s);
-        assert!(!a.contains("-c copy"));
-        assert!(a.contains("crop=min(iw\\,ih*9/16):ih:(iw-min(iw\\,ih*9/16))*0.2500:0"), "{a}");
-        assert!(a.contains("scale=1080:1920"), "{a}");
-        assert!(a.contains("libx264"));
-    }
-
-    #[test]
-    fn gif_speed_and_audio() {
-        let mut s = spec();
+        assert!(!a.contains("-c copy") && a.contains("color=c=black:s=1280x720") && a.contains("libx264"), "{a}");
         s.format = Format::Gif;
         s.speed = 0.5;
         let a = joined(&s);
@@ -549,20 +484,7 @@ mod tests {
         s.format = Format::Audio;
         s.speed = 4.0;
         let a = joined(&s);
-        assert!(a.contains("-vn") && a.contains("atempo=2.0,atempo=2.0000"), "{a}");
-    }
-
-    #[test]
-    fn multi_pov() {
-        let mut s = spec();
-        s.inputs.push(Input { source: "b.ts".into(), offset: 1.25 });
-        s.combine = Combine::Stacked;
-        let a = joined(&s);
-        assert!(a.contains("-ss 11.250 -t 15.500 -i b.ts"), "{a}");
-        assert!(a.contains("vstack=inputs=2"));
-        assert!(!s.can_copy() || !a.contains("-c copy"));
-        s.combine = Combine::SideBySide;
-        assert!(joined(&s).contains("hstack=inputs=2"));
+        assert!(!a.contains("color=") && a.contains("atempo=2.0,atempo=2.0000") && a.contains("-map [aout]"), "{a}");
     }
 
     #[test]

@@ -13,6 +13,7 @@ mod api;
 mod auth;
 mod chat;
 mod clip;
+mod compose;
 mod config;
 mod demo;
 mod hls;
@@ -69,6 +70,8 @@ pub struct App {
     pub mv: views::MultiView,
     /// Clip studio (studio.rs).
     pub studio: studio::Studio,
+    /// The studio's layers (compose.rs).
+    pub comp: compose::Comp,
     status_epoch: Cell<u64>,
     /// Cancels a sign-in in progress.
     login_cancel: RefCell<Option<Arc<std::sync::atomic::AtomicBool>>>,
@@ -993,6 +996,7 @@ fn main() -> anyhow::Result<()> {
         rail_logins: RefCell::new(Vec::new()),
         mv: views::MultiView::new(&ui),
         studio: studio::Studio::new(&ui),
+        comp: compose::Comp::new(&ui),
         status_epoch: Cell::new(0),
         login_cancel: RefCell::new(None),
     });
@@ -1070,6 +1074,19 @@ fn main() -> anyhow::Result<()> {
     cb!(on_studio_clear, |a| a.studio_clear());
     cb!(on_studio_discard, |a, i| a.studio_discard(i as usize));
     cb!(on_studio_back, |a| a.studio_back());
+    cb!(on_comp_canvas_changed, |a, c| a.comp_set_canvas(c as usize));
+    cb!(on_comp_select, |a, i| a.comp_select(i as usize));
+    cb!(on_comp_move, |a, i, x, y| a.comp_move(i as usize, x, y));
+    cb!(on_comp_resize, |a, i, w, h| a.comp_resize(i as usize, w, h));
+    cb!(on_comp_crop_move, |a, i, x, y| a.comp_crop_move(i as usize, x, y));
+    cb!(on_comp_crop_resize, |a, i, w| a.comp_crop_resize(i as usize, w));
+    cb!(on_comp_add, |a, k| a.comp_add(k as usize));
+    cb!(on_comp_duplicate, |a| a.comp_duplicate());
+    cb!(on_comp_remove, |a, i| a.comp_remove(i as usize));
+    cb!(on_comp_raise, |a, i| a.comp_raise(i as usize));
+    cb!(on_comp_set_audio, |a, i| a.comp_set_audio(i as usize));
+    cb!(on_comp_nudge, |a, d| a.comp_nudge(d as f64));
+    cb!(on_comp_preset, |a, k| a.comp_preset(k as usize));
     cb!(on_clip_reveal, |a, i| a.clip_reveal(i as usize));
     cb!(on_open_clips_folder, |_a| {
         let dir = clip::clips_dir();

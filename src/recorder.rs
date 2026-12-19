@@ -33,6 +33,53 @@ pub struct Snapshot {
     pub start_time: f64,
     /// Resolution label of the recording ("1080p60").
     pub quality: String,
+    /// (time in the file, wall-clock time, length) per recorded piece. Ad
+    /// breaks are cut out, so file time and wall time drift apart at gaps;
+    /// lining up two channels goes through this map.
+    pub timeline: Vec<(f64, f64, f64)>,
+}
+
+impl Snapshot {
+    /// Wall-clock time of a moment in the file.
+    pub fn file_to_wall(&self, t: f64) -> f64 {
+        let seg = self.timeline.iter().rev().find(|s| s.0 <= t).or(self.timeline.first());
+        match seg {
+            Some(&(f, w, _)) => w + (t - f),
+            None => self.start_time + t,
+        }
+    }
+
+    /// Where a wall-clock moment is in the file (None if it isn't recorded,
+    /// e.g. inside an ad break or outside the buffer).
+    pub fn wall_to_file(&self, w: f64) -> Option<f64> {
+        // The piece that starts at or before `w`; timestamps and listed lengths
+        // differ by milliseconds, so only a real gap (ad break) counts as missing.
+        let &(f, sw, d) = self.timeline.iter().rev().find(|s| s.1 <= w + 0.05)?;
+        if w > sw + d + 0.5 {
+            return None;
+        }
+        Some(f + (w - sw).clamp(0.0, d))
+    }
+
+    /// Like `wall_to_file`, but before the buffer is 0, after it is the end,
+    /// and inside a gap is where recording resumed.
+    pub fn wall_to_file_near(&self, w: f64) -> f64 {
+        if let Some(t) = self.wall_to_file(w) {
+            return t;
+        }
+        match self.timeline.iter().find(|s| s.1 > w) {
+            Some(s) => s.0,
+            None => self.timeline.last().map_or(self.duration, |s| s.0 + s.2),
+        }
+    }
+
+    /// The wall-clock span covered.
+    pub fn wall_range(&self) -> (f64, f64) {
+        match (self.timeline.first(), self.timeline.last()) {
+            (Some(a), Some(b)) => (a.1, b.1 + b.2),
+            _ => (self.start_time, self.start_time + self.duration),
+        }
+    }
 }
 
 struct State {
@@ -142,7 +189,17 @@ impl Snapshotter {
         } else {
             write_joined(&segs, &out)?;
         }
+        let mut file_t = 0.0;
+        let timeline = segs
+            .iter()
+            .map(|s| {
+                let e = (file_t, s.time, s.duration);
+                file_t += s.duration;
+                e
+            })
+            .collect();
         Ok(Snapshot {
+            timeline,
             path: out,
             duration: segs.iter().map(|s| s.duration).sum(),
             start_time: segs[0].time,
@@ -336,6 +393,27 @@ mod tests {
         assert_eq!(bytes.len(), 3 * 188);
         assert_eq!(bytes[188 * 2], 2);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn wall_clock_map_with_ad_gap() {
+        // 0–4 s recorded, then a 30 s ad break skipped, then 4 more seconds.
+        let snap = Snapshot {
+            path: "x".into(),
+            duration: 8.0,
+            start_time: 1000.0,
+            quality: String::new(),
+            timeline: vec![(0.0, 1000.0, 2.0), (2.0, 1002.0, 2.0), (4.0, 1034.0, 2.0), (6.0, 1036.0, 2.0)],
+        };
+        assert_eq!(snap.file_to_wall(1.0), 1001.0);
+        assert_eq!(snap.file_to_wall(5.0), 1035.0);
+        assert_eq!(snap.wall_to_file(1035.0), Some(5.0));
+        assert_eq!(snap.wall_to_file(1020.0), None); // inside the ad break
+        assert!((snap.wall_to_file(1002.03).unwrap() - 2.03).abs() < 1e-9); // a few ms between pieces
+        assert_eq!(snap.wall_to_file_near(1020.0), 4.0);
+        assert_eq!(snap.wall_to_file_near(900.0), 0.0);
+        assert_eq!(snap.wall_to_file_near(2000.0), 8.0);
+        assert_eq!(snap.wall_range(), (1000.0, 1038.0));
     }
 
     #[test]
