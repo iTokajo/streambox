@@ -101,15 +101,36 @@ pub fn frame_sink(deliver: impl Fn(&Rc<App>, Image) + Send + Sync + 'static) -> 
     let slot: Arc<Mutex<Option<mpv::Frame>>> = Default::default();
     let pending = Arc::new(AtomicBool::new(false));
     let deliver = Arc::new(deliver);
+    // STREAMBOX_DEBUG: frames rendered by mpv vs. shown by the UI, every 5 s.
+    let stats = std::env::var_os("STREAMBOX_DEBUG").map(|_| Arc::new((std::sync::atomic::AtomicU32::new(0), std::sync::atomic::AtomicU32::new(0), Mutex::new(std::time::Instant::now()))));
     move |frame| {
+        if let Some(st) = &stats {
+            st.0.fetch_add(1, Ordering::Relaxed);
+            let mut t = st.2.lock().unwrap();
+            if t.elapsed() >= Duration::from_secs(5) {
+                let secs = t.elapsed().as_secs_f32();
+                eprintln!(
+                    "fps {}x{}: rendered {:.1}, shown {:.1}",
+                    frame.width(),
+                    frame.height(),
+                    st.0.swap(0, Ordering::Relaxed) as f32 / secs,
+                    st.1.swap(0, Ordering::Relaxed) as f32 / secs
+                );
+                *t = std::time::Instant::now();
+            }
+        }
+        let shown = stats.clone();
         *slot.lock().unwrap() = Some(frame);
         if !pending.swap(true, Ordering::AcqRel) {
-            let (slot, pending, deliver) = (slot.clone(), pending.clone(), deliver.clone());
+            let (slot, pending, deliver, shown) = (slot.clone(), pending.clone(), deliver.clone(), shown);
             let _ = slint::invoke_from_event_loop(move || {
                 pending.store(false, Ordering::Release);
                 let Some(frame) = slot.lock().unwrap().take() else { return };
+                if let Some(st) = &shown {
+                    st.1.fetch_add(1, Ordering::Relaxed);
+                }
                 if let Some(app) = APP.with(|a| a.borrow().clone()) {
-                    deliver(&app, Image::from_rgba8(frame));
+                    deliver(&app, Image::from_rgb8(frame));
                 }
             });
         }

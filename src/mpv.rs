@@ -186,7 +186,8 @@ pub enum Event {
 }
 
 /// One rendered frame, ready to hand to the UI.
-pub type Frame = slint::SharedPixelBuffer<slint::Rgba8Pixel>;
+/// RGB, 3 bytes a pixel: what the UI draws, with no alpha channel to fill in.
+pub type Frame = slint::SharedPixelBuffer<slint::Rgb8Pixel>;
 
 struct Shared {
     api: Api,
@@ -493,7 +494,7 @@ fn render_loop(shared: Arc<Shared>, ready: std::sync::mpsc::Sender<Result<()>>, 
         (shared.api.render_set_update_callback)(ctx, Some(on_update), Arc::as_ptr(&shared) as *mut c_void)
     };
     let _ = ready.send(Ok(()));
-    let format = c"rgb0";
+    let format = c"rgb24";
     let mut last_size = (0, 0);
     loop {
         {
@@ -516,7 +517,7 @@ fn render_loop(shared: Arc<Shared>, ready: std::sync::mpsc::Sender<Result<()>>, 
         last_size = (w, h);
         let mut buf = Frame::new(w, h);
         let mut size = [w as c_int, h as c_int];
-        let mut stride: usize = w as usize * 4;
+        let mut stride: usize = w as usize * 3;
         let bytes = buf.make_mut_bytes();
         let mut params = [
             RenderParam { kind: P_SW_SIZE, data: size.as_mut_ptr() as *mut c_void },
@@ -529,10 +530,6 @@ fn render_loop(shared: Arc<Shared>, ready: std::sync::mpsc::Sender<Result<()>>, 
         if rc < 0 {
             eprintln!("mpv render: {}", shared.api.err(rc));
             continue;
-        }
-        // "rgb0" leaves the 4th byte undefined; make every pixel opaque.
-        for px in bytes.chunks_exact_mut(4) {
-            px[3] = 255;
         }
         on_frame(buf);
     }

@@ -24,6 +24,14 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 slint-build = "1.19"
 winresource = "0.1"
 
+# Debug builds: dependencies (Slint's renderer, image decoding) at full speed
+# and the app lightly optimized, so test runs play video as smoothly as releases.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
 [profile.release]
 opt-level = 3
 lto = "thin"
