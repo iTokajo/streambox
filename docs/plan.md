@@ -92,18 +92,19 @@ clip tools (vertical/square crop, GIF/WebM, VOD clips, multi-POV
 side-by-side) in v0.1.0; dark theme only; ToS risk accepted by the user.
 
 ### M1: v0.1.0
-- [ ] 2×2 multi-view playing live, CPU measured on this Mac
-- [ ] libmpv player per pane, quality from pane size, audio focus (click / 1–4), volume, layouts (1, 1+1, 2×2, 1 big + 3)
-- [ ] Browse live + categories + category page, search, channel page with past broadcasts; "+ add to multi-view"
-- [ ] Local favorites + left rail
-- [ ] Read-only chat column following the audio pane
-- [ ] Replay buffer per pane (default 2 min), ad segments dropped
-- [ ] Clip studio: buffer or VOD range, scrub, frame step, in/out, preview loop
-- [ ] Export: MP4 fast (copy) / precise, WebM, GIF; 16:9 / 9:16 / 1:1 crop with movable box; resolution, speed
-- [ ] Multi-POV: two panes' buffers side by side (or stacked for 9:16) in one clip
-- [ ] Clips library (open, reveal, delete)
-- [ ] Twitch dark look, Inter, monogram icon, `--demo` for every screen
-- [ ] macOS bundle with libmpv + ffmpeg; release workflow green on all platforms; v0.1.0 published
+- [x] 2×2 multi-view playing live, CPU measured on this Mac (release build: ~100% of one core, ~390 MB for 4 streams + 4 source-quality buffers)
+- [x] libmpv player per pane, quality from pane size, audio focus (click / 1–4), volume, layouts (1, 1+1, 2×2, 1 big + 3)
+- [x] Browse live + categories + category page, search, channel page with past broadcasts; "+ add to multi-view"
+- [x] Local favorites + left rail
+- [x] Read-only chat column following the audio pane
+- [x] Replay buffer per pane (default 2 min), ad segments dropped
+- [x] Clip studio: buffer or VOD range, scrub, frame step, in/out, preview loop
+- [x] Export: MP4 fast (copy) / precise, WebM, GIF; 16:9 / 9:16 / 1:1 crop with movable box; resolution, speed
+- [x] Multi-POV: two panes' buffers side by side (or stacked for 9:16) in one clip
+- [x] Clips library (open, reveal, delete)
+- [x] Twitch dark look, Inter, monogram icon, `--demo` for every screen
+- [x] macOS bundle with libmpv + ffmpeg
+- [ ] Release workflow green on all platforms; v0.1.0 published
 
 ### M2
 - [ ] Saved multi-view layouts, notifications when favorites go live, media keys

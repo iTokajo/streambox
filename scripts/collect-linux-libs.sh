@@ -15,6 +15,7 @@ cd "$(dirname "$0")/.."
 OUT="${OUT:-target/linux-libs}"
 . packaging/bundle.env
 [ $# -gt 0 ] || set -- $BUNDLE_LINUX_LIBS
+BIN_OUT="${BIN_OUT:-target/linux-bin}"
 [ $# -gt 0 ] || { echo "Nothing to collect (BUNDLE_LINUX_LIBS is empty)."; rm -rf "$OUT"; exit 0; }
 command -v patchelf >/dev/null || { echo "error: patchelf is needed (apt install patchelf)"; exit 1; }
 rm -rf "$OUT"
@@ -27,6 +28,19 @@ for name in "$@"; do
   ldd "$path" | awk '/=> \// {print $1, $3}' | while read -r so p; do
     echo "$so" | grep -Eq "$skip" || cp -Ln "$p" "$OUT/$so"
   done
+done
+# Helper programs (BUNDLE_LINUX_BINS, e.g. ffmpeg) go to bin/ with their
+# libraries in lib/ (rpath $ORIGIN/../lib).
+rm -rf "$BIN_OUT"
+for name in $BUNDLE_LINUX_BINS; do
+  path=$(command -v "$name") || { echo "error: $name is not installed (install its package)"; exit 1; }
+  mkdir -p "$BIN_OUT"
+  cp -L "$path" "$BIN_OUT/$name"
+  ldd "$path" | awk '/=> \// {print $1, $3}' | while read -r so p; do
+    echo "$so" | grep -Eq "$skip" || cp -Ln "$p" "$OUT/$so"
+  done
+  chmod u+w "$BIN_OUT/$name"
+  patchelf --set-rpath '$ORIGIN/../lib' "$BIN_OUT/$name"
 done
 # Libraries opened at run time (dlopen) find their own dependencies through
 # their own rpath, not the one of the executable: point each at its folder.

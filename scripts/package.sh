@@ -59,7 +59,7 @@ if [ -f "$WEXE" ]; then
   mkdir -p "dist/stage/$W"
   cp "$WEXE" "dist/stage/$W/$N.exe"
   cp packaging/README.txt "dist/stage/$W/README.txt"
-  for f in packaging/windows/*.dll; do [ -f "$f" ] && cp "$f" "dist/stage/$W/"; done
+  for f in packaging/windows/*.dll packaging/windows/*.exe; do [ -f "$f" ] && cp "$f" "dist/stage/$W/"; done
   [ -d packaging/licenses ] && cp -R packaging/licenses "dist/stage/$W/licenses"
   zipdir "$W" "$W.zip"
 fi
@@ -76,6 +76,9 @@ if [ -f "$LBIN" ]; then
   cp packaging/README.txt "dist/stage/$L/README.txt"
   if [ -d target/linux-libs ] && [ -n "$(ls target/linux-libs)" ]; then
     mkdir -p "dist/stage/$L/lib" && cp target/linux-libs/* "dist/stage/$L/lib/"
+  fi
+  if [ -d target/linux-bin ] && [ -n "$(ls target/linux-bin)" ]; then
+    mkdir -p "dist/stage/$L/bin" && cp target/linux-bin/* "dist/stage/$L/bin/"
   fi
   [ -d packaging/licenses ] && cp -R packaging/licenses "dist/stage/$L/licenses"
   tar -C dist/stage -czf "dist/$L.tar.gz" "$L"

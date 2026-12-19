@@ -1,6 +1,7 @@
-# DLLs shipped next to the .exe, downloaded and checksum-verified by
+# DLLs and programs shipped next to the .exe, downloaded and checksum-verified by
 # scripts/fetch-windows-libs.sh (locally and in the release workflow).
 # One per line: <url> <sha256> [file inside the archive ...]
-# Archives (.zip, .7z) need the files to take from them; a plain .dll URL needs none.
-# Example (an mpv "dev" build for x86_64; pin the exact release and its checksum):
-# https://github.com/.../mpv-dev-x86_64-YYYYMMDD-git-xxxxxxx.7z 0123abcd... libmpv-2.dll
+# libmpv (playback): shinchiro's mpv "dev" build, pinned.
+https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-dev-x86_64-20261210-git-afd386480c.7z 9f7cb0c52e4e1297aa5ab2e33fe59273b81646a8d93b9361042d8d4c875d3af5 libmpv-2.dll
+# ffmpeg (clip export): gyan.dev's 9.1 "essentials" release build (GPLv3), pinned.
+https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd ffmpeg-9.1-essentials_build/bin/ffmpeg.exe

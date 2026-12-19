@@ -8,4 +8,5 @@ client_secret*.json
 cookies.json
 # Downloaded by scripts/fetch-windows-libs.sh (see packaging/windows/libs.txt)
 packaging/windows/*.dll
+packaging/windows/*.exe
 docs/design/

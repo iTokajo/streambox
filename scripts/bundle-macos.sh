@@ -57,6 +57,20 @@ for name in $BUNDLE_DYLIBS; do
   dylibbundler -of -b -x "$FW/$name" -d "$FW/" -p @loader_path/ >/dev/null
   install_name_tool -id "@loader_path/$name" "$FW/$name" 2>/dev/null
 done
+# Helper programs (BUNDLE_BINS, e.g. ffmpeg) go next to the app's binary,
+# with their libraries in Frameworks (shared with the ones above).
+for name in $BUNDLE_BINS; do
+  SRC=""
+  for d in /opt/homebrew/bin /usr/local/bin /opt/local/bin; do
+    [ -f "$d/$name" ] && SRC="$d/$name" && break
+  done
+  [ -n "$SRC" ] || { echo "error: $name not found (install it with Homebrew)"; exit 1; }
+  command -v dylibbundler >/dev/null || { echo "error: brew install dylibbundler"; exit 1; }
+  cp "$SRC" "$APP/Contents/MacOS/$name"
+  chmod u+w "$APP/Contents/MacOS/$name"
+  dylibbundler -of -b -x "$APP/Contents/MacOS/$name" -d "$FW/" -p @executable_path/../Frameworks/ >/dev/null
+  codesign --force -s - "$APP/Contents/MacOS/$name" 2>/dev/null
+done
 if [ -n "$(ls "$FW")" ]; then
   # dylibbundler can add the same rpath twice; current dyld refuses such a
   # library ("duplicate LC_RPATH") and the app then silently loads the
@@ -70,7 +84,7 @@ if [ -n "$(ls "$FW")" ]; then
   done
   codesign --force -s - "$FW/"*.dylib 2>/dev/null
   # Nothing in the bundle may point outside it (or the OS).
-  BAD=$(for f in "$APP/Contents/MacOS/streambox" "$FW/"*.dylib; do otool -L "$f" | tail -n +2; done \
+  BAD=$(for f in "$APP/Contents/MacOS/"* "$FW/"*.dylib; do otool -L "$f" | tail -n +2; done \
         | grep -E "/opt/homebrew|/usr/local|/opt/local" || true)
   if [ -n "$BAD" ]; then echo "error: bundle still links outside itself:"; echo "$BAD"; exit 1; fi
   echo "Bundled $(ls "$FW" | wc -l | tr -d ' ') libraries."

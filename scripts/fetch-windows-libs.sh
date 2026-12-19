@@ -28,4 +28,4 @@ grep -Ev '^[[:space:]]*(#|$)' "$LIST" | while read -r url sum files; do
   n=$((n + 1))
   echo "fetched $(basename "$f")"
 done
-echo "Windows libraries: $(ls packaging/windows/*.dll 2>/dev/null | wc -l | tr -d ' ') DLLs in packaging/windows/"
+echo "Windows libraries: $(ls packaging/windows/*.dll packaging/windows/*.exe 2>/dev/null | wc -l | tr -d ' ') files in packaging/windows/"
