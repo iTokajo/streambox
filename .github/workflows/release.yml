@@ -122,10 +122,12 @@ jobs:
           cargo build --release --locked
           scripts/collect-linux-libs.sh
           scripts/package.sh
-      # Removes the system copies first, so only what the package bundles can load.
+      # Removes the system copies of what the package bundles (not the desktop's
+      # base libraries: audio, X11/Wayland, GPU), so only bundled copies can load.
       - name: Smoke test
         run: |
-          apt-get purge -y --auto-remove ffmpeg libmpv2 >/dev/null
+          apt-get purge -y ffmpeg libmpv2 'libavcodec[0-9]*' 'libavformat[0-9]*' 'libavfilter[0-9]*' \
+            'libavutil[0-9]*' 'libswscale[0-9]*' 'libswresample[0-9]*' 'libpostproc[0-9]*' 'libavdevice[0-9]*' >/dev/null
           mkdir -p target/smoke && tar -C target/smoke -xzf dist/*.tar.gz
           cd target/smoke/Streambox-*-linux-*
           ./streambox --version
