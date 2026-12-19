@@ -665,7 +665,7 @@ impl App {
                 .enumerate()
                 .map(|(k, (name, s))| {
                     let r = match s {
-                        Some(s) => s.snapshot(&dir.join(format!("{k}.ts"))),
+                        Some(s) => s.snapshot(&dir.join(k.to_string())),
                         None => Err(anyhow::anyhow!("no buffer")),
                     };
                     (name, r)

@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug)]
 pub struct SegFile {
+    /// The init segment this piece needs first (fragmented MP4), if any.
+    pub init: Option<PathBuf>,
     pub duration: f64,
     pub path: PathBuf,
     /// Wall-clock start (unix seconds).
@@ -95,15 +97,53 @@ impl Recorder {
 pub struct Snapshotter(Arc<State>);
 
 impl Snapshotter {
-    /// Joins the buffer into `out` (MPEG-TS). Fails if nothing is buffered yet.
-    pub fn snapshot(&self, out: &Path) -> Result<Snapshot> {
-        let segs: Vec<SegFile> = self.0.segs.lock().unwrap().iter().cloned().collect();
+    /// Joins the buffer into a file `stem` + ".ts" (MPEG-TS streams) or ".mp4"
+    /// (fragmented MP4, with its init segment in front). Fails if nothing is
+    /// buffered yet.
+    pub fn snapshot(&self, stem: &Path) -> Result<Snapshot> {
+        let mut segs: Vec<SegFile> = self.0.segs.lock().unwrap().iter().cloned().collect();
+        // Fragments only play after their own init segment: keep the newest run
+        // that shares one (the stream's format can change after an ad break).
+        if let Some(last) = segs.last().map(|s| s.init.clone()) {
+            let keep_from = segs.iter().rposition(|s| s.init != last).map_or(0, |i| i + 1);
+            segs.drain(..keep_from);
+        }
         if segs.is_empty() {
             return Err(anyhow!("Nothing recorded yet: the buffer fills while the stream plays"));
         }
-        write_joined(&segs, out)?;
+        let fmp4 = segs[0].init.is_some();
+        let out = stem.with_extension(if fmp4 { "mp4" } else { "ts" });
+        if fmp4 {
+            // Fragments keep the broadcast's clock (hours in); a stream-copy
+            // remux gives a plain MP4 that starts at 0 for the timeline.
+            let raw = stem.with_extension("raw.mp4");
+            write_joined(&segs, &raw)?;
+            let remuxed = crate::clip::ffmpeg_path().is_some_and(|ff| {
+                let mut cmd = std::process::Command::new(ff);
+                cmd.args(["-hide_banner", "-loglevel", "error", "-y", "-nostdin", "-i"])
+                    .arg(&raw)
+                    .args(["-map", "0", "-c", "copy"])
+                    .arg(&out)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x0800_0000);
+                }
+                cmd.status().is_ok_and(|s| s.success())
+            });
+            if remuxed {
+                let _ = std::fs::remove_file(&raw);
+            } else {
+                std::fs::rename(&raw, &out)?;
+            }
+        } else {
+            write_joined(&segs, &out)?;
+        }
         Ok(Snapshot {
-            path: out.to_path_buf(),
+            path: out,
             duration: segs.iter().map(|s| s.duration).sum(),
             start_time: segs[0].time,
             quality: self.0.quality.lock().unwrap().clone(),
@@ -130,6 +170,9 @@ pub fn write_joined(segs: &[SegFile], out: &Path) -> Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let mut f = std::io::BufWriter::new(std::fs::File::create(out)?);
+    if let Some(init) = segs.first().and_then(|s| s.init.as_ref()) {
+        f.write_all(&std::fs::read(init)?)?;
+    }
     for s in segs {
         // A segment trimmed away meanwhile is skipped rather than failing the clip.
         if let Ok(bytes) = std::fs::read(&s.path) {
@@ -146,6 +189,8 @@ fn run(api: &Client, login: &str, quality: &str, st: &State) {
     let mut last_time = 0.0f64;
     let mut failures = 0u32;
     let mut resolved_at = Instant::now();
+    // Init segments already on disk, by URL.
+    let mut inits: Vec<(String, PathBuf)> = Vec::new();
     while !st.stop.load(Ordering::Relaxed) {
         // (Re)resolve the variant: at start, after errors, and every 15 minutes
         // (playlist URLs carry an expiring token).
@@ -201,16 +246,36 @@ fn run(api: &Client, login: &str, quality: &str, st: &State) {
                 skipped_ad = true;
                 continue;
             }
+            let init = match &seg.map {
+                None => None,
+                Some(url) => match inits.iter().find(|(u, _)| u == url) {
+                    Some((_, p)) => Some(p.clone()),
+                    None => match api.get_bytes(url) {
+                        Ok(bytes) => {
+                            let p = st.dir.join(format!("init-{}.mp4", inits.len()));
+                            if std::fs::write(&p, bytes).is_err() {
+                                continue;
+                            }
+                            inits.push((url.clone(), p.clone()));
+                            Some(p)
+                        }
+                        Err(e) => {
+                            set_status(st, &format!("init segment: {e}"));
+                            continue;
+                        }
+                    },
+                },
+            };
             match api.get_bytes(&seg.url) {
                 Ok(bytes) => {
-                    let path = st.dir.join(format!("{:012}.ts", seg.seq));
+                    let path = st.dir.join(format!("{:012}.seg", seg.seq));
                     if std::fs::write(&path, bytes).is_err() {
                         continue;
                     }
                     let time = seg.time.unwrap_or(if last_time > 0.0 { last_time } else { now() });
                     last_time = time + seg.duration;
                     let mut segs = st.segs.lock().unwrap();
-                    segs.push_back(SegFile { duration: seg.duration, path, time });
+                    segs.push_back(SegFile { init, duration: seg.duration, path, time });
                     let max = st.max_secs.load(Ordering::Relaxed) as f64;
                     while segs.iter().map(|s| s.duration).sum::<f64>() > max && segs.len() > 1 {
                         if let Some(old) = segs.pop_front() {
@@ -263,13 +328,28 @@ mod tests {
         for i in 0..3u64 {
             let p = dir.join(format!("{i}.ts"));
             std::fs::write(&p, [i as u8; 188]).unwrap();
-            segs.push(SegFile { duration: 2.0, path: p, time: i as f64 * 2.0 });
+            segs.push(SegFile { init: None, duration: 2.0, path: p, time: i as f64 * 2.0 });
         }
         let out = dir.join("out.ts");
         write_joined(&segs, &out).unwrap();
         let bytes = std::fs::read(&out).unwrap();
         assert_eq!(bytes.len(), 3 * 188);
         assert_eq!(bytes[188 * 2], 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn puts_init_segment_first() {
+        let dir = std::env::temp_dir().join(format!("streambox-test-init-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let init = dir.join("init.mp4");
+        std::fs::write(&init, b"INIT").unwrap();
+        let a = dir.join("a.seg");
+        std::fs::write(&a, b"AAAA").unwrap();
+        let segs = vec![SegFile { init: Some(init), duration: 2.0, path: a, time: 0.0 }];
+        let out = dir.join("out.mp4");
+        write_joined(&segs, &out).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), b"INITAAAA");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

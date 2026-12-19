@@ -84,6 +84,9 @@ pub struct Segment {
     pub ad: bool,
     /// Wall-clock start (unix seconds), from EXT-X-PROGRAM-DATE-TIME.
     pub time: Option<f64>,
+    /// Fragmented-MP4 streams: the init segment (EXT-X-MAP) this piece needs
+    /// in front of it. None for MPEG-TS, whose segments stand alone.
+    pub map: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -100,8 +103,11 @@ pub fn parse_media(text: &str) -> MediaPlaylist {
     let mut title = String::new();
     let mut time = None;
     let mut in_ad_range = false;
+    let mut map: Option<String> = None;
     for line in text.lines().map(str::trim) {
-        if let Some(v) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
+        if let Some(v) = line.strip_prefix("#EXT-X-MAP:") {
+            map = attr(v, "URI");
+        } else if let Some(v) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
             seq = v.parse().unwrap_or(0);
         } else if let Some(v) = line.strip_prefix("#EXT-X-TARGETDURATION:") {
             pl.target_duration = v.parse().unwrap_or(2.0);
@@ -123,7 +129,7 @@ pub fn parse_media(text: &str) -> MediaPlaylist {
             // Ads are bracketed by discontinuities; the title decides.
         } else if !line.is_empty() && !line.starts_with('#') {
             let ad = if title.is_empty() { in_ad_range } else { title != "live" };
-            pl.segments.push(Segment { seq, duration: dur, url: line.to_string(), ad, time: time.take() });
+            pl.segments.push(Segment { seq, duration: dur, url: line.to_string(), ad, time: time.take(), map: map.clone() });
             seq += 1;
             title.clear();
         }
@@ -225,6 +231,16 @@ https://example.invalid/v1/playlist/audio.m3u8
         let t0 = pl.segments[0].time.unwrap();
         assert!((pl.segments[2].time.unwrap() - t0 - 4.0).abs() < 1e-6);
         assert!(!pl.ended);
+    }
+
+    #[test]
+    fn fmp4_init_segment() {
+        let text = "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:5\n#EXT-X-MAP:URI=\"https://e.invalid/init-0.mp4\"\n\
+            #EXTINF:2.000,live\nhttps://e.invalid/5.mp4\n#EXT-X-MAP:URI=\"https://e.invalid/init-1.mp4\"\n#EXTINF:2.000,live\nhttps://e.invalid/6.mp4\n";
+        let pl = parse_media(text);
+        assert_eq!(pl.segments[0].map.as_deref(), Some("https://e.invalid/init-0.mp4"));
+        assert_eq!(pl.segments[1].map.as_deref(), Some("https://e.invalid/init-1.mp4"));
+        assert_eq!(parse_media("#EXTINF:2.0,live\nhttps://e.invalid/a.ts\n").segments[0].map, None);
     }
 
     #[test]
