@@ -34,7 +34,7 @@ Raw queries work without sign-in for everything below.
    ad `EXT-X-DATERANGE`s; the replay buffer leaves them out of clips.
    Signed-out viewers get Twitch's ads; Streambox does not remove them from playback.
 5. Mature channels: the token still works; the site shows a content-classification
-   gate that the app mirrors (an "I understand" overlay before playing).
+   gate first. Streambox doesn't show that gate yet (adding a channel is the choice).
 
 ## Chat (read-only, anonymous)
 

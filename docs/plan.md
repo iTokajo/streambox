@@ -19,14 +19,14 @@ For people who follow tournaments, co-streams and multi-POV events.
 | Favorites | `Nav("favorites")` | grid, live first | local list + `user(login)` per entry | add/remove |
 | Search | `Search(q)` | sections: Channels (list), Live (grid), Categories (grid) | `searchUsers/Streams/Categories` | open, add |
 | Channel | `Item("ch:<login>")` | header (avatar, name, followers, live title) + past broadcasts grid | `user(login)` | watch, add to multi-view, open VOD in clip studio |
-| **Multi-view** (custom view) | `Nav("watch")` | 1–9 panes: auto grid (1, 1+1, 2×2, 1 big + 3, 3×3), optional chat column | usher HLS via libmpv, one player per pane | click pane = **audio focus** (others muted), per-pane volume, quality, swap/close, maximize, **Clip** (last N s) |
+| **Multi-view** (custom view) | `Nav("watch")` | 1–4 panes: auto grid (1, 1+1, 2×2) or 1 big + small, optional chat column | usher HLS via libmpv, one player per pane | click pane = **audio focus** (others muted), per-pane volume, quality, swap/close, maximize, **Clip** (last N s) |
 | **Clip studio** (custom view) | `Nav("clips")` | player + timeline with in/out handles + export panel; library list below | replay buffer / VOD HLS | scrub, frame step, set in/out, preview loop, crop, export |
 
 ## 3. Navigation
 
 Like the site: top bar (Back, Browse tabs *Live · Categories · Favorites*,
 centered search, Multi-view and Clip studio buttons with counts), left rail
-with favorite channels' avatars and a live dot. Keyboard: `1`–`9` focus a
+with favorite channels' avatars and a live dot. Keyboard: `1`–`4` focus a
 pane's audio, `M` mute all, `F` fullscreen/maximize pane, `C` clip the
 focused pane (last 30 s), `Space` play/pause, `Cmd/Ctrl+F` search, `I`/`O`
 set in/out in the studio, `,`/`.` frame step.
@@ -85,7 +85,13 @@ caching unless permitted. Streambox uses the website's own endpoints (like
 streamlink/Chatterino) and records locally for personal clips. This is an
 unofficial client used at the user's own risk.
 
-## 10. Milestones
+## 10. Differences from the approved mockups
+
+- Browse has no language/sort pills (Twitch's language filter needs its own enum values; later).
+- The studio timeline doesn't mark the skipped ad breaks; they are simply not in the buffer.
+- The clips list shows name, format and size, no thumbnails.
+
+## 11. Milestones
 
 Decided in the interview (2026-12-19): up to 4 panes; read-only chat, all
 clip tools (vertical/square crop, GIF/WebM, VOD clips, multi-POV
@@ -101,7 +107,7 @@ side-by-side) in v0.1.0; dark theme only; ToS risk accepted by the user.
 - [x] Clip studio: buffer or VOD range, scrub, frame step, in/out, preview loop
 - [x] Export: MP4 fast (copy) / precise, WebM, GIF; 16:9 / 9:16 / 1:1 crop with movable box; resolution, speed
 - [x] Multi-POV: two panes' buffers side by side (or stacked for 9:16) in one clip
-- [x] Clips library (open, reveal, delete)
+- [x] Clips library (open, show in folder); deleting is left to the file manager
 - [x] Twitch dark look, Inter, monogram icon, `--demo` for every screen
 - [x] macOS bundle with libmpv + ffmpeg
 - [ ] Release workflow green on all platforms; v0.1.0 published

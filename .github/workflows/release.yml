@@ -66,6 +66,26 @@ jobs:
       - name: Package
         run: scripts/package.sh
 
+      # Runs what was packaged: the app and its bundled ffmpeg (and libmpv's links on macOS).
+      - name: Smoke test (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          A=target/release/Streambox.app/Contents
+          "$A/MacOS/streambox" --version
+          "$A/MacOS/ffmpeg" -hide_banner -version | head -1
+          ! otool -L "$A/MacOS/"* "$A/Frameworks/"*.dylib | grep -E "/opt/homebrew|/usr/local"
+
+      - name: Smoke test (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p target/smoke && cd target/smoke
+          7z x -y ../../dist/*.zip >/dev/null
+          cd Streambox-*-windows-x64
+          ls
+          ./ffmpeg.exe -hide_banner -version | head -1
+          test -f libmpv-2.dll
+          ./Streambox.exe --version | cat
+
       - uses: actions/upload-artifact@v7
         with:
           name: dist-${{ matrix.os }}
@@ -102,6 +122,15 @@ jobs:
           cargo build --release --locked
           scripts/collect-linux-libs.sh
           scripts/package.sh
+      # Removes the system copies first, so only what the package bundles can load.
+      - name: Smoke test
+        run: |
+          apt-get purge -y --auto-remove ffmpeg libmpv2 >/dev/null
+          mkdir -p target/smoke && tar -C target/smoke -xzf dist/*.tar.gz
+          cd target/smoke/Streambox-*-linux-*
+          ./streambox --version
+          bin/ffmpeg -hide_banner -version | head -1
+          if ldd bin/ffmpeg lib/libmpv.so.2 | grep "not found"; then exit 1; fi
       - uses: actions/upload-artifact@v7
         with:
           name: dist-linux
