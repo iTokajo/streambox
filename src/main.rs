@@ -10,6 +10,7 @@
 //!   and epochs, so a slow response never lands in the wrong place.
 
 mod api;
+mod auth;
 mod chat;
 mod clip;
 mod config;
@@ -69,6 +70,8 @@ pub struct App {
     /// Clip studio (studio.rs).
     pub studio: studio::Studio,
     status_epoch: Cell<u64>,
+    /// Cancels a sign-in in progress.
+    login_cancel: RefCell<Option<Arc<std::sync::atomic::AtomicBool>>>,
 }
 
 #[derive(Default)]
@@ -514,8 +517,14 @@ impl App {
     /// Reloads the left rail: favorites with their avatars, live ones first.
     fn refresh_rail(self: &Rc<Self>) {
         let ctx = self.ctx.clone();
-        let favorites = ctx.config.lock().unwrap().favorites.clone();
+        let mut favorites = ctx.config.lock().unwrap().favorites.clone();
         std::thread::spawn(move || {
+            // Signed in: the live channels you follow join your favorites.
+            for l in ctx.api.followed_live_logins() {
+                if !favorites.iter().any(|f| f.eq_ignore_ascii_case(&l)) {
+                    favorites.push(l);
+                }
+            }
             let page = if favorites.is_empty() {
                 Ok(Page::default())
             } else {
@@ -700,6 +709,136 @@ impl App {
         stack.last().and_then(|v| v.page.as_ref()).map(|p| p.web_url.clone()).unwrap_or_default()
     }
 
+    // ------------------------------------------------------------ account
+
+    /// Restores a saved sign-in, checking it with Twitch in the background.
+    fn restore_session(self: &Rc<Self>) {
+        let sess = self.ctx.config.lock().unwrap().session.clone();
+        if sess.access_token.is_empty() || self.demo() {
+            return;
+        }
+        self.apply_session(Some(api::Session {
+            token: sess.access_token.clone(),
+            user_id: sess.user_id.clone(),
+            login: sess.user_name.clone(),
+            device_id: sess.device_id.clone(),
+        }));
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let r = auth::validate(ctx.api.agent(), &sess.access_token);
+            with_app(move |app| {
+                if let Err(e) = r
+                    && e.to_string() == "signed out"
+                {
+                    app.toast("Your Twitch sign-in expired. Log in again.");
+                    app.forget_session();
+                }
+            });
+        });
+    }
+
+    fn apply_session(self: &Rc<Self>, s: Option<api::Session>) {
+        let ui = self.ui();
+        ui.set_signed_in(s.is_some());
+        ui.set_user_name(s.as_ref().map(|s| s.login.clone()).unwrap_or_default().into());
+        self.ctx.api.set_session(s);
+        self.mv_session_changed();
+    }
+
+    fn forget_session(self: &Rc<Self>) {
+        {
+            let mut c = self.ctx.config.lock().unwrap();
+            c.session = Default::default();
+            c.save();
+        }
+        self.apply_session(None);
+    }
+
+    fn login_start(self: &Rc<Self>) {
+        let ui = self.ui();
+        if self.demo() {
+            ui.set_login_status("Demo mode: sign-in needs the network".into());
+            ui.set_show_login(true);
+            return;
+        }
+        if let Some(c) = self.login_cancel.borrow_mut().take() {
+            c.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        *self.login_cancel.borrow_mut() = Some(cancel.clone());
+        ui.set_login_code("".into());
+        ui.set_login_url("".into());
+        ui.set_login_status("Asking Twitch for a code…".into());
+        ui.set_show_login(true);
+        let device_id = {
+            let mut c = self.ctx.config.lock().unwrap();
+            if c.session.device_id.is_empty() {
+                c.session.device_id = auth::new_device_id();
+            }
+            c.session.device_id.clone()
+        };
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let agent = ctx.api.agent().clone();
+            let code = auth::start(&agent, &device_id);
+            let shown = code.as_ref().map(|c| (c.user_code.clone(), c.verification_uri.clone())).map_err(|e| e.to_string());
+            with_app(move |app| match shown {
+                Ok((user, url)) => {
+                    let ui = app.ui();
+                    ui.set_login_code(user.into());
+                    ui.set_login_url(url.into());
+                    ui.set_login_status("Waiting for you to enter the code on Twitch…".into());
+                }
+                Err(e) => app.ui().set_login_status(e.into()),
+            });
+            let Ok(code) = code else { return };
+            let r = auth::poll(&agent, &device_id, &code, &cancel);
+            with_app(move |app| app.login_done(r, device_id));
+        });
+    }
+
+    fn login_done(self: &Rc<Self>, r: anyhow::Result<auth::Identity>, device_id: String) {
+        let ui = self.ui();
+        match r {
+            Ok(id) => {
+                {
+                    let mut c = self.ctx.config.lock().unwrap();
+                    c.session.user_name = id.login.clone();
+                    c.session.user_id = id.user_id.clone();
+                    c.session.access_token = id.access_token.clone();
+                    c.session.refresh_token = id.refresh_token.clone();
+                    c.session.device_id = device_id.clone();
+                    c.save();
+                }
+                ui.set_show_login(false);
+                self.apply_session(Some(api::Session { token: id.access_token, user_id: id.user_id, login: id.login.clone(), device_id }));
+                self.toast(&format!("Logged in as {}", id.login));
+                self.refresh_rail();
+                if self.stack.borrow().last().is_some_and(|v| v.route == Route::Nav("following".into())) {
+                    self.reload();
+                }
+            }
+            Err(e) if e.to_string() == "cancelled" => {}
+            Err(e) => ui.set_login_status(format!("{e}").into()),
+        }
+    }
+
+    fn login_cancel(&self) {
+        if let Some(c) = self.login_cancel.borrow_mut().take() {
+            c.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.ui().set_show_login(false);
+    }
+
+    fn logout(self: &Rc<Self>) {
+        let token = self.ctx.config.lock().unwrap().session.access_token.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || auth::revoke(ctx.api.agent(), &token));
+        self.forget_session();
+        self.toast("Logged out");
+        self.refresh_rail();
+    }
+
     // ------------------------------------------------------------ settings
 
     fn settings_changed(self: &Rc<Self>) {
@@ -804,7 +943,11 @@ fn main() -> anyhow::Result<()> {
     ui.set_layout(cfg.layout);
     ui.set_chat_visible(cfg.chat_visible);
 
-    let start_nav = cfg.start_nav.min(api::NAV.len() - 1);
+    // "Following" (0) needs a sign-in; start on Live otherwise.
+    let mut start_nav = cfg.start_nav.min(api::NAV.len() - 1);
+    if start_nav == 0 && cfg.session.access_token.is_empty() {
+        start_nav = 1;
+    }
     let restore: Vec<String> = if channels.is_empty() { cfg.panes.clone() } else { channels };
     let ctx = Arc::new(Ctx {
         api: Arc::new(api::Client::new(agent.clone(), demo)),
@@ -830,6 +973,7 @@ fn main() -> anyhow::Result<()> {
         mv: views::MultiView::new(&ui),
         studio: studio::Studio::new(&ui),
         status_epoch: Cell::new(0),
+        login_cancel: RefCell::new(None),
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
 
@@ -858,6 +1002,11 @@ fn main() -> anyhow::Result<()> {
     cb!(on_rail_open, |a, i| a.rail_open(i as usize));
     cb!(on_view_changed, |a| a.view_changed());
     cb!(on_settings_changed, |a| a.settings_changed());
+    cb!(on_login_start, |a| a.login_start());
+    cb!(on_login_cancel, |a| a.login_cancel());
+    cb!(on_login_open_page, |a| open_url(&a.ui().get_login_url()));
+    cb!(on_logout, |a| a.logout());
+    cb!(on_chat_send, |a, t| a.chat_send(t.to_string()));
     cb!(on_toggle_maximize, |a| {
         use slint::winit_030::WinitWindowAccessor;
         let _ = a.ui().window().with_winit_window(|w| w.set_maximized(!w.is_maximized()));
@@ -901,6 +1050,7 @@ fn main() -> anyhow::Result<()> {
         open_url(&dir.to_string_lossy());
     });
 
+    app.restore_session();
     app.navigate(start_nav);
     app.refresh_rail();
     app.mv_start();

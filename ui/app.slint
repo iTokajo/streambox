@@ -74,6 +74,8 @@ export struct PaneData {
     volume: float,
     buffer: string,
     viewers: string,
+    // Signed in: your channel points here ("12.3K").
+    points: string,
 }
 
 export struct ChatLine {
@@ -146,6 +148,8 @@ export global Icons {
     out property <string> step-back: "M6 6h2v12H6zm3.5 6l8.5 6V6z";
     out property <string> step-fwd: "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z";
     out property <string> loop: "M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z";
+    out property <string> points: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16zm0-14a6 6 0 0 0-6 6h2a4 4 0 0 1 4-4V6z";
+    out property <string> person: "M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z";
     out property <string> folder: "M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z";
 }
 
@@ -615,6 +619,17 @@ component PaneView inherits Rectangle {
             alignment: start;
             LivePill { y: 11px; }
             Text { text: root.pane.name; color: white; font-weight: 700; vertical-alignment: center; }
+            if root.pane.points != "": Rectangle {
+                y: 10px;
+                height: 20px;
+                width: pts.preferred-width + 26px;
+                border-radius: 10px;
+                background: #000000a0;
+                accessible-role: text;
+                accessible-label: "Your channel points: " + root.pane.points;
+                Path { x: 6px; width: 13px; height: 13px; commands: Icons.points; viewbox-width: 24; viewbox-height: 24; fill: Theme.accent-text; }
+                pts := Text { x: 22px; text: root.pane.points; color: white; font-size: 12px; font-weight: 600; }
+            }
             Text {
                 text: root.pane.game + (root.pane.quality != "" ? " · " + root.pane.quality : "") + (root.pane.viewers != "" ? " · " + root.pane.viewers : "");
                 color: #ffffffb0;
@@ -731,6 +746,8 @@ component MultiView inherits Rectangle {
     in property <[ChatLine]> chat;
     in property <string> chat-title;
     in property <string> chat-status;
+    in property <bool> signed-in;
+    callback chat-send(string);
     callback pane-focus(int);
     callback pane-close(int);
     callback pane-clip(int);
@@ -820,9 +837,23 @@ component MultiView inherits Rectangle {
                 Text { text: root.chat-status; color: Theme.dim; font-size: 12px; }
             }
             Rectangle {
-                height: 40px;
+                height: 52px;
                 Rectangle { y: 0; height: 1px; background: Theme.border; }
-                Text { text: "Read-only chat"; color: Theme.dim; font-size: 12px; }
+                if !root.signed-in: Text { text: "Read-only chat · log in to write"; color: Theme.dim; font-size: 12px; }
+                // Always present (read by its own handler); hidden when signed out.
+                chat-box := LineEdit {
+                    x: 10px;
+                    y: 9px;
+                    width: parent.width - 20px;
+                    height: 34px;
+                    visible: root.signed-in;
+                    enabled: root.signed-in;
+                    placeholder-text: "Send a message";
+                    accepted(t) => {
+                        if (t != "") { root.chat-send(t); }
+                        self.text = "";
+                    }
+                }
             }
         }
     }
@@ -1204,6 +1235,14 @@ export component AppWindow inherits Window {
     in-out property <int> set-maxq: 0;
     in property <string> clips-folder;
 
+    // Twitch account
+    in property <bool> signed-in;
+    in property <string> user-name;
+    in-out property <bool> show-login;
+    in property <string> login-code;
+    in property <string> login-url;
+    in property <string> login-status;
+
     callback navigate(int);
     callback go-back();
     callback reload();
@@ -1249,6 +1288,11 @@ export component AppWindow inherits Window {
     callback clip-reveal(int);
     callback open-clips-folder();
     callback settings-changed();
+    callback login-start();
+    callback login-cancel();
+    callback login-open-page();
+    callback logout();
+    callback chat-send(string);
 
     public function scroll-to-top() { list.content-y = 0; }
     public function chat-to-end() { mv.chat-to-end(); }
@@ -1271,7 +1315,12 @@ export component AppWindow inherits Window {
                 if (e.text == "3") { root.show(2); return accept; }
                 return reject;
             }
-            if (e.text == Key.Escape) { root.show-about = false; root.show-settings = false; return accept; }
+            if (e.text == Key.Escape) {
+                root.show-about = false;
+                root.show-settings = false;
+                if (root.show-login) { root.login-cancel(); }
+                return accept;
+            }
             if (root.view == 1) {
                 if (e.text == "1" || e.text == "2" || e.text == "3" || e.text == "4") { root.pane-focus(round(e.text.to-float()) - 1); return accept; }
                 if (e.text == "m") { root.mute-all(); return accept; }
@@ -1330,7 +1379,7 @@ export component AppWindow inherits Window {
                     Rectangle { horizontal-stretch: 1; }
                     search-box := LineEdit {
                         y: 8px;
-                        width: 360px;
+                        width: 280px;
                         height: 34px;
                         placeholder-text: "Search channels, categories";
                         accepted(q) => {
@@ -1368,6 +1417,9 @@ export component AppWindow inherits Window {
                         tint: root.chat-visible ? Theme.accent-text : Theme.text;
                         clicked => { root.chat-visible = !root.chat-visible; root.chat-toggled(); }
                     }
+                    if !root.signed-in: Pill { y: 10px; text: "Log in"; primary: true; clicked => { root.login-start(); } }
+                    if root.signed-in: IconButton { y: 9px; label: "Account: " + root.user-name; icon: Icons.person; tint: Theme.accent-text; clicked => { root.show-login = true; } }
+                    Rectangle { width: 4px; }
                     IconButton { y: 9px; label: "Settings"; icon: Icons.gear; clicked => { root.show-settings = true; } }
                     IconButton { y: 9px; label: "About"; icon: Icons.info; clicked => { root.show-about = true; } }
                 }
@@ -1450,6 +1502,8 @@ export component AppWindow inherits Window {
                         chat: root.chat;
                         chat-title: root.chat-title;
                         chat-status: root.chat-status;
+                        signed-in: root.signed-in;
+                        chat-send(t) => { root.chat-send(t); }
                         pane-focus(i) => { root.pane-focus(i); }
                         pane-close(i) => { root.pane-close(i); }
                         pane-clip(i) => { root.pane-clip(i); }
@@ -1512,6 +1566,51 @@ export component AppWindow inherits Window {
                 height: 26px;
                 background: Theme.panel;
                 Text { x: 12px; text: root.status; color: Theme.dim; font-size: 12px; }
+            }
+        }
+
+        // ---------------------------------------------------------- account
+        if root.show-login: Rectangle {
+            background: #000000aa;
+            TouchArea { }
+            Rectangle {
+                width: 460px;
+                height: root.signed-in ? 230px : 340px;
+                border-radius: 8px;
+                background: Theme.panel;
+                VerticalLayout {
+                    padding: 22px;
+                    spacing: 12px;
+                    Text { text: root.signed-in ? "Twitch account" : "Log in to Twitch"; color: Theme.text; font-size: 20px; font-weight: 700; }
+                    if root.signed-in: Text {
+                        text: "Logged in as " + root.user-name + ". Streams you watch count you as a viewer, earn channel points (bonus chests are claimed for you), and you can chat.";
+                        color: Theme.dim;
+                        wrap: word-wrap;
+                    }
+                    if !root.signed-in: Text {
+                        text: "Open the Twitch page, sign in there if asked, and enter this code. Streambox never sees your password.";
+                        color: Theme.dim;
+                        wrap: word-wrap;
+                    }
+                    if !root.signed-in: Rectangle {
+                        height: 64px;
+                        border-radius: 6px;
+                        background: Theme.bg;
+                        accessible-role: text;
+                        accessible-label: "Code: " + root.login-code;
+                        Text { text: root.login-code == "" ? "…" : root.login-code; color: Theme.accent-text; font-size: 34px; font-weight: 700; letter-spacing: 6px; }
+                    }
+                    if !root.signed-in: Text { text: root.login-status; color: Theme.dim; font-size: 12px; wrap: word-wrap; }
+                    Rectangle { vertical-stretch: 1; }
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 8px;
+                        if !root.signed-in: Pill { text: "Open twitch.tv/activate"; icon: Icons.external; primary: true; enabled: root.login-url != ""; clicked => { root.login-open-page(); } }
+                        if !root.signed-in: Pill { text: "Cancel"; clicked => { root.login-cancel(); keys.focus(); } }
+                        if root.signed-in: Pill { text: "Log out"; clicked => { root.logout(); root.show-login = false; keys.focus(); } }
+                        if root.signed-in: Pill { text: "Close"; primary: true; clicked => { root.show-login = false; keys.focus(); } }
+                    }
+                }
             }
         }
 

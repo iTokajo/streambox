@@ -35,7 +35,11 @@ pub struct Config {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Session {
+    /// Twitch login of the signed-in user.
     pub user_name: String,
+    pub user_id: String,
+    /// Sent with every signed-in request, like Twitch's own apps do.
+    pub device_id: String,
     pub access_token: String,
     pub refresh_token: String,
     /// Unix seconds.
@@ -46,7 +50,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             window: None,
-            start_nav: 0,
+            start_nav: 1,
             session: Session::default(),
             favorites: Vec::new(),
             panes: Vec::new(),

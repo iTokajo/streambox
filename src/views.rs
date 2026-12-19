@@ -32,6 +32,10 @@ pub struct Pane {
     retry_at: Option<Instant>,
     resolving: bool,
     player_failed: bool,
+    /// Signed in: the user's channel points here, and what watch reports need.
+    points: Option<u64>,
+    ids: Option<api::StreamIds>,
+    points_busy: bool,
 }
 
 pub struct MultiView {
@@ -45,6 +49,8 @@ pub struct MultiView {
     chat_login: RefCell<String>,
     demo_chat: Cell<usize>,
     hidden: Cell<bool>,
+    /// When watch time was last reported.
+    last_watch: Cell<Instant>,
 }
 
 impl MultiView {
@@ -65,6 +71,7 @@ impl MultiView {
             chat_login: RefCell::new(String::new()),
             demo_chat: Cell::new(0),
             hidden: Cell::new(false),
+            last_watch: Cell::new(Instant::now()),
         }
     }
 
@@ -136,6 +143,7 @@ impl App {
             volume: p.volume,
             buffer: buffer.into(),
             viewers: if p.info.viewers > 0 { format!("{} viewers", api::fmt_count(p.info.viewers)) } else { String::new() }.into(),
+            points: p.points.map(|b| api::fmt_count(b)).unwrap_or_default().into(),
         })
     }
 
@@ -218,6 +226,9 @@ impl App {
             retry_at: None,
             resolving: false,
             player_failed: false,
+            points: None,
+            ids: None,
+            points_busy: false,
         });
         self.mv.model.push(PaneData::default());
         let n = self.mv.panes.borrow().len();
@@ -589,6 +600,11 @@ impl App {
             }
             self.mv_refresh(i);
         }
+        // Signed in: once a minute, report watch time and collect channel points.
+        if self.ctx.api.session().is_some() && now.duration_since(self.mv.last_watch.get()) >= Duration::from_secs(60) {
+            self.mv.last_watch.set(now);
+            self.points_round(true);
+        }
         // Demo chat, so the column can be checked without a network.
         if self.demo() && n > 0 && self.ui().get_view() == 1 {
             let k = self.mv.demo_chat.get();
@@ -656,6 +672,135 @@ impl App {
                 })
                 .collect();
             with_app(move |app| app.studio_add_moment(moment, snaps, i));
+        });
+    }
+
+    /// Signed in or out: streams reload with a playback session of the user
+    /// (a logged-in viewer), and points show up.
+    pub fn mv_session_changed(self: &Rc<Self>) {
+        let ids: Vec<u64> = self.mv.panes.borrow().iter().map(|p| p.id).collect();
+        for p in self.mv.panes.borrow_mut().iter_mut() {
+            p.points = None;
+            p.variants.clear();
+        }
+        for id in ids {
+            self.pane_resolve(id);
+        }
+        self.ui().set_signed_in(self.ctx.api.session().is_some());
+        if self.ctx.api.session().is_some() {
+            self.mv.last_watch.set(Instant::now());
+            self.points_round(false);
+        }
+        self.mv_refresh_all();
+    }
+
+    /// Checks the user's points on every live pane, claims bonus chests, and
+    /// (when `report`) reports a minute watched for the streams actually
+    /// playing: the one you hear first, at most two, as Twitch credits two.
+    fn points_round(self: &Rc<Self>, report: bool) {
+        if self.demo() {
+            return;
+        }
+        let focus = self.mv.focus.get();
+        let mut order: Vec<usize> = (0..self.mv.panes.borrow().len()).collect();
+        if let Some(f) = focus {
+            order.retain(|&i| i != f);
+            order.insert(0, f);
+        }
+        let mut credited = 0;
+        let jobs: Vec<(u64, String, Option<api::StreamIds>, bool)> = {
+            let mut panes = self.mv.panes.borrow_mut();
+            order
+                .into_iter()
+                .filter_map(|i| {
+                    let p = &mut panes[i];
+                    if !p.info.live || p.points_busy {
+                        return None;
+                    }
+                    let watching = report && !p.paused && p.player.is_some() && credited < 2;
+                    if watching {
+                        credited += 1;
+                    }
+                    p.points_busy = true;
+                    Some((p.id, p.login.clone(), p.ids.clone(), watching))
+                })
+                .collect()
+        };
+        let api = self.ctx.api.clone();
+        std::thread::spawn(move || {
+            for (id, login, ids, watching) in jobs {
+                let ids = ids.or_else(|| api.stream_ids(&login).ok());
+                if watching && let Some(ids) = &ids {
+                    match api.minute_watched(&login, ids) {
+                        Ok(()) => eprintln!("watch report sent for {login}"),
+                        Err(e) => eprintln!("watch report for {login}: {e:#}"),
+                    }
+                }
+                let mut claimed = None;
+                let mut pts = api.points(&login);
+                if let Ok(p) = &pts
+                    && let Some(claim) = &p.claim
+                    && api.claim_points(&p.channel_id, claim).is_ok()
+                {
+                    let before = p.balance.unwrap_or(0);
+                    pts = api.points(&login);
+                    claimed = pts.as_ref().ok().and_then(|p| p.balance).map(|b| b.saturating_sub(before));
+                }
+                with_app(move |app| app.points_result(id, ids, pts, claimed));
+            }
+        });
+    }
+
+    fn points_result(self: &Rc<Self>, id: u64, ids: Option<api::StreamIds>, pts: anyhow::Result<api::Points>, claimed: Option<u64>) {
+        let Some(i) = self.mv.index_of(id) else { return };
+        let name = {
+            let mut panes = self.mv.panes.borrow_mut();
+            let p = &mut panes[i];
+            p.points_busy = false;
+            if ids.is_some() {
+                p.ids = ids;
+            }
+            match &pts {
+                Ok(x) => {
+                    eprintln!("points on {}: {:?} (chest: {})", p.login, x.balance, x.claim.is_some());
+                    p.points = x.balance.or(p.points);
+                }
+                Err(e) => eprintln!("points for {}: {e:#}", p.login),
+            }
+            if p.name.is_empty() { p.login.clone() } else { p.name.clone() }
+        };
+        if let Some(n) = claimed {
+            self.toast(&format!("Claimed {} bonus points on {name}", if n > 0 { n.to_string() } else { "the".into() }));
+        }
+        self.mv_refresh(i);
+    }
+
+    /// Sends a chat message to the channel you hear.
+    pub fn chat_send(self: &Rc<Self>, text: String) {
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let Some(i) = self.mv.focus.get() else {
+            self.ui().set_chat_status("Click a stream to choose whose chat to write in".into());
+            return;
+        };
+        let (login, channel_id) = {
+            let panes = self.mv.panes.borrow();
+            let p = &panes[i];
+            (p.login.clone(), p.ids.as_ref().map(|x| x.channel_id.clone()))
+        };
+        let api = self.ctx.api.clone();
+        self.ui().set_chat_status("Sending…".into());
+        std::thread::spawn(move || {
+            let r = channel_id.map(Ok).unwrap_or_else(|| api.channel_id(&login)).and_then(|cid| api.send_chat(&cid, &text));
+            with_app(move |app| {
+                // Our own message comes back through the chat connection like everyone's.
+                app.ui().set_chat_status(match r {
+                    Ok(()) => "".into(),
+                    Err(e) => format!("{e}").into(),
+                });
+            });
         });
     }
 
