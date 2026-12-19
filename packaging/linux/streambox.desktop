@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Streambox
+Comment=Native multi-stream viewer and clip editor for Twitch
+Exec=streambox
+Icon=streambox
+Categories=Network;
+Terminal=false
+StartupWMClass=streambox

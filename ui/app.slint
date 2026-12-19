@@ -1,0 +1,702 @@
+// Streambox UI. Rust owns all state; this file only draws what it is
+// given (properties and models) and reports what the user did (callbacks).
+// Row kinds and sizes are the contract with src/main.rs: change both together.
+
+import { Button, LineEdit, ListView, AboutSlint } from "std-widgets.slint";
+
+export struct ItemData {
+    title: string,
+    subtitle: string,
+    meta: string,
+    // Longer text under the image (feed posts).
+    body: string,
+    // Short label drawn on the image (duration, "NEW").
+    badge: string,
+    thumb: image,
+    has-thumb: bool,
+    // The item has an image at all; text-only items (posts, links) draw none.
+    has-image: bool,
+    // Shown on the placeholder until the image arrives.
+    letter: string,
+    // Place in its section, for open(section, index).
+    index: int,
+}
+
+// One row of the page list.
+// kind: 0 section header, 1 shelf (horizontal strip), 2 grid, 3 list row,
+//       4 detail header (title, subtitle, body, image), 5 message, 6 loading,
+//       7 feed post (full width, image at its own aspect, body text)
+export struct RowData {
+    kind: int,
+    title: string,
+    body: string,
+    items: [ItemData],
+    item: ItemData,
+    section: int,
+    // kind 5: show a Retry button.
+    retry: bool,
+    // Image height / width for this row's items (0.5625 = 16:9, 1 = square).
+    aspect: float,
+    // Position in the rows model, reported back when the list creates the row.
+    row: int,
+}
+
+export struct NavData {
+    label: string,
+    icon: string,
+}
+
+// Design tokens. Fill these from the website being desktopified (see the
+// skill's references/design.md): the app should feel like the site's own
+// desktop app. Light sites: also set the widget style in build.rs.
+export global Theme {
+    // Colors
+    out property <color> bg: #111214;          // page background
+    out property <color> panel: #18191c;       // sidebar, dialogs, status bar
+    out property <color> bar-bg: #111214;      // top bar (sites often have a colored header)
+    out property <color> bar-text: #eceef1;
+    out property <color> raised: #24262a;      // selected nav entry, image placeholders
+    out property <color> hover: #2d3035;
+    out property <color> border: #2d3035;
+    out property <color> text: #eceef1;
+    out property <color> dim: #9aa0a8;         // secondary text
+    out property <color> accent: #6e8bff;      // links, selection, progress
+    out property <color> card-bg: transparent; // card background when not hovered
+    // Type ("" = the system UI font; embed a font with `import "fonts/X.ttf";`)
+    out property <string> font-family: "";
+    out property <length> font-size: 14px;
+    out property <length> title-size: 15px;    // item titles in lists
+    out property <int> heading-weight: 700;
+    // Shape and density
+    out property <length> radius: 10px;        // cards, rows, nav entries
+    out property <length> image-radius: 8px;
+    out property <bool> card-border: false;    // bordered cards instead of flat ones
+    out property <length> card-width: 224px;
+    // Card height = image height + this (title, two text lines, padding).
+    out property <length> card-text-height: 96px;
+    out property <length> gap: 12px;
+    out property <length> list-row-height: 104px;
+    out property <length> text-row-height: 76px;
+    // Feed posts: card width (image width + 24px padding) and tallest image.
+    out property <length> feed-width: 664px;
+    out property <length> feed-max-image-height: 1600px;
+    // Layout: the site's navigation shape.
+    out property <bool> top-nav: false;        // nav entries in the top bar instead of a sidebar
+    out property <length> sidebar-width: 210px;
+    out property <length> bar-height: 52px;
+}
+
+// 24x24 Material-style icon paths.
+export global Icons {
+    out property <string> back: "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z";
+    out property <string> reload: "M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z";
+    out property <string> external: "M19 19H5V5h7V3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z";
+    out property <string> info: "M11 7h2v2h-2zm0 4h2v6h-2zm1-9C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8z";
+}
+
+component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <bool> enabled: true;
+    in property <string> label;
+    in property <color> tint: Theme.text;
+    callback clicked;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if (root.enabled) { root.clicked(); } }
+    width: 32px;
+    height: 32px;
+    border-radius: 6px;
+    background: ta.has-hover && root.enabled ? Theme.hover : transparent;
+    Path {
+        width: 20px;
+        height: 20px;
+        commands: root.icon;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: root.enabled ? root.tint : root.tint.with-alpha(0.3);
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Image with a placeholder letter and an optional badge.
+component Thumb inherits Rectangle {
+    in property <ItemData> item;
+    border-radius: Theme.image-radius;
+    clip: true;
+    background: Theme.raised;
+    if !root.item.has-thumb: Text {
+        text: root.item.letter;
+        color: Theme.dim;
+        font-size: min(root.height * 0.4, 48px);
+        font-weight: 700;
+    }
+    if root.item.has-thumb: Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.item.thumb;
+        image-fit: cover;
+    }
+    if root.item.badge != "": Rectangle {
+        x: parent.width - self.width - 6px;
+        y: parent.height - self.height - 6px;
+        width: badge-text.preferred-width + 10px;
+        height: 20px;
+        border-radius: 4px;
+        background: #000000cc;
+        badge-text := Text { text: root.item.badge; color: white; font-size: 11px; font-weight: 600; }
+    }
+}
+
+component Card inherits Rectangle {
+    in property <ItemData> item;
+    in property <float> aspect: 0.5625;
+    callback open();
+    accessible-role: button;
+    accessible-label: root.item.title;
+    accessible-action-default => { root.open(); }
+    width: Theme.card-width;
+    height: (self.width - 12px) * root.aspect + Theme.card-text-height;
+    border-radius: Theme.radius;
+    border-width: Theme.card-border ? 1px : 0px;
+    border-color: Theme.border;
+    background: ta.has-hover ? Theme.hover : Theme.card-bg;
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.open(); } }
+    VerticalLayout {
+        padding: 6px;
+        spacing: 4px;
+        Thumb { item: root.item; height: (root.width - 12px) * root.aspect; }
+        Text {
+            text: root.item.title;
+            color: Theme.text;
+            font-size: 13px;
+            font-weight: 600;
+            wrap: word-wrap;
+            overflow: elide;
+            max-height: 36px;
+        }
+        if root.item.subtitle != "": Text { text: root.item.subtitle; color: Theme.dim; font-size: 12px; overflow: elide; }
+        if root.item.meta != "": Text { text: root.item.meta; color: Theme.dim; font-size: 12px; overflow: elide; }
+        Rectangle { vertical-stretch: 1; }
+    }
+}
+
+// Image left, text right.
+component ListRow inherits Rectangle {
+    in property <ItemData> item;
+    in property <float> aspect: 0.5625;
+    callback open();
+    accessible-role: button;
+    accessible-label: root.item.title;
+    accessible-action-default => { root.open(); }
+    border-radius: Theme.radius;
+    border-width: Theme.card-border ? 1px : 0px;
+    border-color: Theme.border;
+    background: ta.has-hover ? Theme.hover : Theme.card-bg;
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.open(); } }
+    HorizontalLayout {
+        padding: 6px;
+        spacing: 14px;
+        if root.item.has-image: Thumb { item: root.item; width: clamp(90px / root.aspect, 90px, 160px); height: 90px; }
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            Text {
+                text: root.item.title;
+                color: Theme.text;
+                font-size: Theme.title-size;
+                font-weight: 600;
+                wrap: word-wrap;
+                overflow: elide;
+                max-height: 40px;
+            }
+            if root.item.subtitle != "": Text { text: root.item.subtitle; color: Theme.dim; font-size: 13px; overflow: elide; }
+            if root.item.meta != "": Text { text: root.item.meta; color: Theme.dim; font-size: 13px; overflow: elide; }
+        }
+    }
+}
+
+// A full-width post. Its texts are always present (empty when inactive), so
+// the row can size itself to the wrapped title and body.
+component PostRow inherits Rectangle {
+    in property <ItemData> item;
+    in property <float> aspect: 0.5625;
+    in property <bool> active;
+    callback open();
+    property <length> inner: self.width - 24px;
+    property <length> image-height: root.active && root.item.has-image
+        ? min(root.inner * root.aspect, Theme.feed-max-image-height) : 0px;
+    property <bool> has-body: root.active && root.item.body != "";
+    out property <length> content-height: (root.has-body ? p-body.y + p-body.height : p-image.y + root.image-height) + 14px;
+    accessible-role: button; // must be constant; inactive posts are hidden
+    accessible-label: root.item.title;
+    accessible-action-default => { root.open(); }
+    border-radius: Theme.radius;
+    border-width: Theme.card-border ? 1px : 0px;
+    border-color: Theme.border;
+    background: ta.has-hover ? Theme.hover : Theme.card-bg;
+    ta := TouchArea { enabled: root.active; mouse-cursor: pointer; clicked => { root.open(); } }
+    p-title := Text {
+        x: 12px;
+        y: 12px;
+        width: root.inner;
+        text: root.active ? root.item.title : "";
+        color: Theme.text;
+        font-size: 18px;
+        font-weight: Theme.heading-weight;
+        wrap: word-wrap;
+    }
+    p-meta := Text {
+        x: 12px;
+        y: p-title.y + p-title.height + 4px;
+        width: root.inner;
+        text: root.active ? root.item.subtitle + (root.item.meta != "" ? "  ·  " + root.item.meta : "") : "";
+        color: Theme.dim;
+        font-size: 12px;
+        overflow: elide;
+    }
+    p-image := Thumb {
+        x: 12px;
+        y: p-meta.y + p-meta.height + 10px;
+        width: root.inner;
+        height: root.image-height;
+        visible: root.image-height > 0;
+        item: root.item;
+    }
+    p-body := Text {
+        x: 12px;
+        y: p-image.y + root.image-height + (root.image-height > 0 ? 10px : 0px);
+        width: root.inner;
+        text: root.has-body ? root.item.body : "";
+        color: Theme.text;
+        font-size: Theme.title-size;
+        wrap: word-wrap;
+    }
+}
+
+component ContentRow inherits Rectangle {
+    in property <RowData> data;
+    callback open(int, int);
+    callback open-in-browser();
+    callback retry();
+    // The ListView created this row: Rust loads images around it.
+    callback shown(int);
+    // Also on data changes: the list may reuse a row for another item
+    // (e.g. the "Loading…" row becomes a post), which runs no `init`.
+    // Only when the row now shows another item, not on image updates.
+    // (The "Loading…" row and the post replacing it share a position, so
+    // the kind is compared too.)
+    property <int> shown-row: -1;
+    property <int> shown-kind: -1;
+    init => {
+        root.shown-row = root.data.row;
+        root.shown-kind = root.data.kind;
+        root.shown(root.data.row);
+    }
+    changed data => {
+        if (root.data.row != root.shown-row || root.data.kind != root.shown-kind) {
+            root.shown-row = root.data.row;
+            root.shown-kind = root.data.kind;
+            root.shown(root.data.row);
+        }
+    }
+
+    property <int> grid-cols: max(1, floor((self.width + Theme.gap) / (Theme.card-width + Theme.gap)));
+    property <length> grid-card-width: (self.width - (grid-cols - 1) * Theme.gap) / grid-cols;
+    property <length> grid-row-height: (grid-card-width - 12px) * data.aspect + Theme.card-text-height + Theme.gap;
+    // Detail header: the texts below are always present (hidden for other
+    // kinds) so their wrapped heights can size the row.
+    property <length> header-image-height: data.item.has-thumb ? min(self.width * 0.5, 480px) * 9 / 16 + 16px : 0px;
+    property <length> header-height: header-image-height + d-title.height + d-sub.height + d-body.height + 32px + 48px;
+
+    height: data.kind == 0 ? 48px
+        : data.kind == 1 ? (Theme.card-width - 12px) * data.aspect + Theme.card-text-height + 8px
+        : data.kind == 2 ? ceil(data.items.length / grid-cols) * grid-row-height
+        : data.kind == 3 ? (data.item.has-image ? Theme.list-row-height : Theme.text-row-height)
+        : data.kind == 4 ? header-height
+        : data.kind == 5 ? 120px
+        : data.kind == 7 ? post.content-height + Theme.gap
+        : 64px;
+
+    // 0: section header
+    if data.kind == 0: Text {
+        x: 6px;
+        y: parent.height - self.height - 8px;
+        text: data.title;
+        color: Theme.text;
+        font-size: 20px;
+        font-weight: Theme.heading-weight;
+    }
+
+    // 1: shelf
+    if data.kind == 1: Flickable {
+        content-width: data.items.length * (Theme.card-width + Theme.gap);
+        HorizontalLayout {
+            spacing: Theme.gap;
+            alignment: start;
+            for it in data.items: Card {
+                aspect: data.aspect;
+                item: it;
+                open => { root.open(data.section, it.index); }
+            }
+        }
+    }
+
+    // 2: grid, as many cards across as fit
+    if data.kind == 2: Rectangle {
+        for it[i] in data.items: Card {
+            aspect: data.aspect;
+            x: mod(i, root.grid-cols) * (root.grid-card-width + Theme.gap);
+            y: floor(i / root.grid-cols) * root.grid-row-height;
+            width: root.grid-card-width;
+            height: root.grid-row-height - Theme.gap;
+            item: it;
+            open => { root.open(data.section, it.index); }
+        }
+    }
+
+    // 3: list row
+    if data.kind == 3: ListRow {
+        aspect: data.aspect;
+        width: min(parent.width, 1000px);
+        x: 0;
+        item: data.item;
+        open => { root.open(data.section, data.item.index); }
+    }
+
+    // 4: detail header
+    if data.kind == 4 && data.item.has-thumb: Thumb {
+        x: 6px;
+        y: 8px;
+        width: min(root.width * 0.5, 480px);
+        height: self.width * 9 / 16;
+        item: data.item;
+    }
+    d-title := Text {
+        visible: data.kind == 4;
+        x: 6px;
+        y: root.header-image-height + 8px;
+        width: min(root.width - 12px, 900px);
+        text: data.kind == 4 ? data.title : "";
+        color: Theme.text;
+        font-size: 24px;
+        font-weight: 700;
+        wrap: word-wrap;
+    }
+    d-sub := Text {
+        visible: data.kind == 4;
+        x: 6px;
+        y: d-title.y + d-title.height + 6px;
+        width: d-title.width;
+        text: data.kind == 4 ? data.item.subtitle : "";
+        color: Theme.dim;
+        font-size: 14px;
+        wrap: word-wrap;
+    }
+    d-body := Text {
+        visible: data.kind == 4;
+        x: 6px;
+        y: d-sub.y + d-sub.height + 14px;
+        width: d-title.width;
+        text: data.kind == 4 ? data.body : "";
+        color: Theme.text;
+        font-size: 15px;
+        wrap: word-wrap;
+    }
+    if data.kind == 4: HorizontalLayout {
+        x: 6px;
+        y: d-body.y + d-body.height + 16px;
+        height: 32px;
+        alignment: start;
+        Button { text: "Open in browser"; clicked => { root.open-in-browser(); } }
+    }
+
+    // 5: message (empty page, error)
+    if data.kind == 5: VerticalLayout {
+        alignment: center;
+        spacing: 12px;
+        Text {
+            text: data.title;
+            color: Theme.dim;
+            font-size: 15px;
+            wrap: word-wrap;
+            horizontal-alignment: center;
+        }
+        if data.retry: HorizontalLayout {
+            alignment: center;
+            Button { text: "Retry"; clicked => { root.retry(); } }
+        }
+    }
+
+    // 7: feed post (always present so its height can be measured)
+    post := PostRow {
+        x: 0;
+        y: 0;
+        width: min(root.width, Theme.feed-width);
+        height: root.data.kind == 7 ? self.content-height : 0px;
+        visible: root.data.kind == 7;
+        active: root.data.kind == 7;
+        item: root.data.item;
+        aspect: root.data.aspect;
+        open => { root.open(root.data.section, root.data.item.index); }
+    }
+
+    // 6: loading more
+    if data.kind == 6: Text { text: "Loading…"; color: Theme.dim; }
+}
+
+export component AppWindow inherits Window {
+    title: "Streambox";
+    icon: @image-url("../assets/icon/icon-256.png");
+    preferred-width: 1200px;
+    preferred-height: 780px;
+    min-width: 720px;
+    min-height: 480px;
+    background: Theme.bg;
+    default-font-size: Theme.font-size;
+    default-font-family: Theme.font-family;
+
+    // macOS: content extends under a transparent title bar (set in main.rs).
+    in property <bool> inline-titlebar;
+    callback drag-window();
+    callback toggle-maximize();
+
+    in property <string> app-version;
+    in property <string> site-url;
+    in property <[NavData]> nav;
+    in property <int> nav-selected: 0;
+    in property <string> page-title;
+    in property <bool> can-go-back;
+    in property <[RowData]> rows;
+    in property <bool> loading;
+    in property <string> status;
+    in-out property <bool> show-about;
+
+    callback navigate(int);
+    callback go-back();
+    callback reload();
+    callback search(string);
+    callback open(int, int);
+    callback load-more();
+    callback row-visible(int);
+    callback open-in-browser();
+    callback open-site();
+
+    // Rust calls this to reset the list to the top on a new page.
+    public function scroll-to-top() { list.content-y = 0; }
+
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.modifiers.control || e.modifiers.meta) {
+                if (e.text == "l" || e.text == "f") { search-box.focus(); return accept; }
+                if (e.text == "r") { root.reload(); return accept; }
+                if (e.text == "[") { root.go-back(); return accept; }
+                return reject;
+            }
+            if (e.modifiers.alt && e.text == Key.LeftArrow) { root.go-back(); return accept; }
+            if (e.text == Key.Escape) { root.show-about = false; return accept; }
+            if (e.text == Key.Backspace) { root.go-back(); return accept; }
+            reject
+        }
+
+        HorizontalLayout {
+            // ------------------------------------------------------ sidebar
+            if !Theme.top-nav: Rectangle {
+                width: Theme.sidebar-width;
+                background: Theme.panel;
+                TouchArea {
+                    moved => { if (self.pressed && root.inline-titlebar) { root.drag-window(); } }
+                    double-clicked => { if (root.inline-titlebar) { root.toggle-maximize(); } }
+                }
+                VerticalLayout {
+                    padding: 10px;
+                    padding-top: root.inline-titlebar ? 44px : 14px;
+                    spacing: 2px;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        Text {
+                            text: "Streambox";
+                            color: Theme.text;
+                            font-size: 18px;
+                            font-weight: 800;
+                            height: 40px;
+                            vertical-alignment: center;
+                        }
+                    }
+                    for n[i] in root.nav: Rectangle {
+                        height: 38px;
+                        border-radius: Theme.radius;
+                        accessible-role: button;
+                        accessible-label: n.label;
+                        accessible-action-default => { root.navigate(i); }
+                        background: i == root.nav-selected ? Theme.raised : nta.has-hover ? Theme.hover : transparent;
+                        nta := TouchArea { mouse-cursor: pointer; clicked => { root.navigate(i); } }
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            spacing: 12px;
+                            alignment: start;
+                            Path {
+                                width: 20px;
+                                height: 20px;
+                                y: (parent.height - self.height) / 2;
+                                commands: n.icon;
+                                viewbox-width: 24;
+                                viewbox-height: 24;
+                                fill: i == root.nav-selected ? Theme.accent : Theme.dim;
+                            }
+                            Text { text: n.label; color: Theme.text; vertical-alignment: center; }
+                        }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                    HorizontalLayout {
+                        alignment: start;
+                        IconButton { label: "About"; icon: Icons.info; clicked => { root.show-about = true; } }
+                    }
+                }
+            }
+
+            // ------------------------------------------------------ main
+            VerticalLayout {
+                // Top bar; empty space drags the window when the title bar is hidden.
+                Rectangle {
+                    height: Theme.bar-height;
+                    background: Theme.bar-bg;
+                    TouchArea {
+                        moved => { if (self.pressed && root.inline-titlebar) { root.drag-window(); } }
+                        double-clicked => { if (root.inline-titlebar) { root.toggle-maximize(); } }
+                    }
+                    HorizontalLayout {
+                        // Leave room for the macOS traffic lights when there's no sidebar.
+                        padding-left: Theme.top-nav && root.inline-titlebar ? 80px : 12px;
+                        padding-right: 12px;
+                        spacing: 6px;
+                        alignment: stretch;
+                        // Top navigation (Theme.top-nav): app name + nav entries as tabs.
+                        if Theme.top-nav: Text {
+                            text: "Streambox";
+                            color: Theme.bar-text;
+                            font-size: 17px;
+                            font-weight: 800;
+                            vertical-alignment: center;
+                        }
+                        if Theme.top-nav: Rectangle { width: 12px; }
+                        if Theme.top-nav: HorizontalLayout {
+                            spacing: 2px;
+                            for n[i] in root.nav: Rectangle {
+                                width: tab-text.preferred-width + 20px;
+                                accessible-role: button;
+                                accessible-label: n.label;
+                                accessible-action-default => { root.navigate(i); }
+                                tta := TouchArea { mouse-cursor: pointer; clicked => { root.navigate(i); } }
+                                tab-text := Text {
+                                    text: n.label;
+                                    color: i == root.nav-selected ? Theme.accent : tta.has-hover ? Theme.bar-text : Theme.bar-text.with-alpha(0.75);
+                                    font-weight: i == root.nav-selected ? 700 : 500;
+                                }
+                                if i == root.nav-selected: Rectangle {
+                                    y: parent.height - 3px;
+                                    height: 3px;
+                                    background: Theme.accent;
+                                }
+                            }
+                        }
+                        IconButton { y: (Theme.bar-height - 32px) / 2; tint: Theme.bar-text; label: "Back"; icon: Icons.back; enabled: root.can-go-back; clicked => { root.go-back(); } }
+                        IconButton { y: (Theme.bar-height - 32px) / 2; tint: Theme.bar-text; label: "Reload"; icon: Icons.reload; clicked => { root.reload(); } }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: Theme.top-nav ? "" : root.page-title;
+                            color: Theme.bar-text;
+                            font-size: 16px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        search-box := LineEdit {
+                            y: (Theme.bar-height - 36px) / 2;
+                            width: 300px;
+                            height: 36px;
+                            placeholder-text: "Search";
+                            accepted(q) => {
+                                if (q != "") { root.search(q); }
+                                keys.focus();
+                            }
+                        }
+                        if Theme.top-nav: IconButton { y: (Theme.bar-height - 32px) / 2; tint: Theme.bar-text; label: "About"; icon: Icons.info; clicked => { root.show-about = true; } }
+                        IconButton { y: (Theme.bar-height - 32px) / 2; tint: Theme.bar-text; label: "Open in browser"; icon: Icons.external; clicked => { root.open-in-browser(); } }
+                    }
+                    // Thin progress line while a page loads.
+                    if root.loading: Rectangle {
+                        y: parent.height - 2px;
+                        height: 2px;
+                        background: Theme.accent;
+                    }
+                }
+
+                list := ListView {
+                    vertical-stretch: 1;
+                    // Ask for the next part when within ~1.5 screens of the end,
+                    // also when a short first page doesn't fill the window.
+                    function near-end() {
+                        if (-self.content-y + self.visible-height * 2.5 > self.content-height) {
+                            root.load-more();
+                        }
+                    }
+                    changed content-y => { self.near-end(); }
+                    changed content-height => { self.near-end(); }
+                    changed visible-height => { self.near-end(); }
+                    for r in root.rows: ContentRow {
+                        x: 16px;
+                        width: list.visible-width - 32px;
+                        data: r;
+                        open(s, i) => { root.open(s, i); }
+                        open-in-browser => { root.open-in-browser(); }
+                        retry => { root.reload(); }
+                        shown(i) => { root.row-visible(i); }
+                    }
+                }
+
+                if root.status != "": Rectangle {
+                    height: 26px;
+                    background: Theme.panel;
+                    Text { x: 12px; text: root.status; color: Theme.dim; font-size: 12px; }
+                }
+            }
+        }
+
+        // ---------------------------------------------------------- about
+        if root.show-about: Rectangle {
+            background: #000000aa;
+            TouchArea { clicked => { root.show-about = false; } }
+            Rectangle {
+                width: 420px;
+                height: 330px;
+                border-radius: 12px;
+                background: Theme.panel;
+                TouchArea { }
+                VerticalLayout {
+                    padding: 20px;
+                    spacing: 10px;
+                    Text { text: "Streambox " + root.app-version; color: Theme.text; font-size: 20px; font-weight: 700; }
+                    Text {
+                        text: "A native desktop app for " + root.site-url + ". Not affiliated with or endorsed by the website's owner.";
+                        color: Theme.dim;
+                        wrap: word-wrap;
+                    }
+                    // Slint's royalty-free license asks for this attribution.
+                    AboutSlint { height: 110px; }
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 8px;
+                        Button { text: "Open website"; clicked => { root.open-site(); } }
+                        Button { text: "Close"; clicked => { root.show-about = false; } }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,6 @@
+# DLLs shipped next to the .exe, downloaded and checksum-verified by
+# scripts/fetch-windows-libs.sh (locally and in the release workflow).
+# One per line: <url> <sha256> [file inside the archive ...]
+# Archives (.zip, .7z) need the files to take from them; a plain .dll URL needs none.
+# Example (an mpv "dev" build for x86_64; pin the exact release and its checksum):
+# https://github.com/.../mpv-dev-x86_64-YYYYMMDD-git-xxxxxxx.7z 0123abcd... libmpv-2.dll

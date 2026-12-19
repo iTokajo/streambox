@@ -1,0 +1,53 @@
+# Arch Linux package (also publishable to the AUR). Build it with
+# scripts/build-arch.sh, which fills in pkgver and the checksum.
+#
+# Unlike the other packages, an Arch package uses the system's libraries
+# (Arch packaging rules): for every library in packaging/bundle.env, add its
+# Arch package to `depends` instead of bundling it (e.g. 'mpv' for libmpv).
+pkgname=streambox
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Native multi-stream viewer and clip editor for Twitch"
+arch=('x86_64' 'aarch64')
+url="https://github.com/iTokajo/streambox"
+license=('MIT')
+depends=('gcc-libs' 'glibc' 'fontconfig' 'freetype2' 'libxkbcommon' 'dbus' 'hicolor-icon-theme')
+makedepends=('cargo')
+options=('!lto' '!debug')
+source=("$url/releases/download/v$pkgver/$pkgname-$pkgver-source.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release
+}
+
+check() {
+  cd "$pkgname-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo test --frozen --release
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 "target/release/$pkgname" "$pkgdir/usr/bin/$pkgname"
+  install -Dm644 "packaging/linux/$pkgname.desktop" "$pkgdir/usr/share/applications/$pkgname.desktop"
+  for s in 64 128 256 512; do
+    install -Dm644 "assets/icon/icon-$s.png" "$pkgdir/usr/share/icons/hicolor/${s}x${s}/apps/$pkgname.png"
+  done
+  if [ -f LICENSE ]; then
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  fi
+  if [ -d packaging/licenses ]; then
+    mkdir -p "$pkgdir/usr/share/licenses/$pkgname"
+    cp -r packaging/licenses "$pkgdir/usr/share/licenses/$pkgname/third-party"
+  fi
+}
