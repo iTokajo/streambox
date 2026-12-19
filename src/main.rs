@@ -1,18 +1,26 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
-//! Streambox: a native desktop app for https://www.twitch.tv.
+//! Streambox: watch several Twitch streams at once, hear the one you pick,
+//! and cut your own clips from a replay buffer or past broadcasts.
 //!
-//! Threading model (from the reference apps; keep it):
+//! Threading model (keep it):
 //! - The UI thread owns `App` (Rc/RefCell, no locks) and every Slint object.
-//! - Network and disk work runs on `std::thread`s with an `Arc<Ctx>`, and
-//!   hands results back with `with_app`, which runs on the UI thread.
-//! - Every navigation bumps `epoch`; results for an older generation are dropped,
-//!   so a slow response never overwrites the page the user moved on to.
+//! - Network, disk and ffmpeg work runs on `std::thread`s with an `Arc<Ctx>`,
+//!   and hands results back with `with_app`, which runs on the UI thread.
+//! - Every navigation bumps `epoch`; panes and the studio have their own ids
+//!   and epochs, so a slow response never lands in the wrong place.
 
 mod api;
+mod chat;
+mod clip;
 mod config;
 mod demo;
+mod hls;
 mod model;
+mod mpv;
+mod recorder;
+mod studio;
 mod thumbs;
+mod views;
 
 use config::Config;
 use model::{Layout, Page, Route};
@@ -27,7 +35,7 @@ slint::include_modules!();
 
 /// Thread-safe context shared with background jobs.
 pub struct Ctx {
-    api: api::Client,
+    api: Arc<api::Client>,
     thumbs: thumbs::Loader,
     config: Mutex<Config>,
 }
@@ -40,30 +48,29 @@ struct View {
     page: Option<Page>,
 }
 
-struct App {
+pub struct App {
     ui: slint::Weak<AppWindow>,
     ctx: Arc<Ctx>,
     stack: RefCell<Vec<View>>,
     epoch: Cell<u64>,
     loading_more: Cell<bool>,
     rows: RefCell<Rc<VecModel<RowData>>>,
-    /// Item models of grid and shelf sections, by section index.
-    section_models: RefCell<Vec<Option<Rc<VecModel<ItemData>>>>>,
-    /// Decoded images by (url, width, height), so going back is instant.
-    /// Bounded: cleared past `MAX_DECODED_BYTES` (the disk cache still has them).
+    /// Item models of grid and shelf rows, by row position. A long grid is
+    /// one row per loaded page, so far-away pages can drop their images.
+    chunks: RefCell<HashMap<usize, Rc<VecModel<ItemData>>>>,
     images: RefCell<HashMap<(String, u32, u32), Image>>,
     images_bytes: Cell<usize>,
-    /// Images of list and feed rows, by row position. They load when the row
-    /// is created by the ListView (`row_visible`) and are dropped again when
-    /// the user has scrolled far away, so a long scroll doesn't hold every
-    /// image in memory.
-    row_images: RefCell<Vec<Option<(String, (f32, f32))>>>,
-    /// Rows whose image is currently loaded (or loading).
+    row_images: RefCell<Vec<Option<Vec<(String, (f32, f32), Target)>>>>,
     loaded_rows: RefCell<std::collections::BTreeSet<usize>>,
+    rail: Rc<VecModel<RailData>>,
+    rail_logins: RefCell<Vec<String>>,
+    /// Multi-view and chat (views.rs).
+    pub mv: views::MultiView,
+    /// Clip studio (studio.rs).
+    pub studio: studio::Studio,
+    status_epoch: Cell<u64>,
 }
 
-/// Image callbacks waiting for the loader. They hold `Rc` state, so they stay
-/// on the UI thread and are found again by id when the file is ready.
 #[derive(Default)]
 struct Pending {
     next: u64,
@@ -72,14 +79,11 @@ struct Pending {
 
 thread_local! {
     static PENDING: RefCell<Pending> = RefCell::new(Pending::default());
-}
-
-thread_local! {
     static APP: RefCell<Option<Rc<App>>> = const { RefCell::new(None) };
 }
 
 /// Runs `f` with the app on the UI thread. Safe to call from any thread.
-fn with_app(f: impl FnOnce(&Rc<App>) + Send + 'static) {
+pub fn with_app(f: impl FnOnce(&Rc<App>) + Send + 'static) {
     let _ = slint::invoke_from_event_loop(move || {
         if let Some(app) = APP.with(|a| a.borrow().clone()) {
             f(&app);
@@ -87,26 +91,43 @@ fn with_app(f: impl FnOnce(&Rc<App>) + Send + 'static) {
     });
 }
 
+/// Hands rendered video frames to the UI one at a time: only the newest frame
+/// waits, so a slow redraw never builds a backlog.
+pub fn frame_sink(deliver: impl Fn(&Rc<App>, Image) + Send + Sync + 'static) -> impl Fn(mpv::Frame) + Send + 'static {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let slot: Arc<Mutex<Option<mpv::Frame>>> = Default::default();
+    let pending = Arc::new(AtomicBool::new(false));
+    let deliver = Arc::new(deliver);
+    move |frame| {
+        *slot.lock().unwrap() = Some(frame);
+        if !pending.swap(true, Ordering::AcqRel) {
+            let (slot, pending, deliver) = (slot.clone(), pending.clone(), deliver.clone());
+            let _ = slint::invoke_from_event_loop(move || {
+                pending.store(false, Ordering::Release);
+                let Some(frame) = slot.lock().unwrap().take() else { return };
+                if let Some(app) = APP.with(|a| a.borrow().clone()) {
+                    deliver(&app, Image::from_rgba8(frame));
+                }
+            });
+        }
+    }
+}
+
 const MAX_STACK: usize = 50;
-/// Logical widths images are shown at (see Theme in ui/app.slint); heights follow the aspect.
-const CARD_WIDTH: f32 = 260.0;
-const LIST_HEIGHT: f32 = 90.0;
-const HEADER_WIDTH: f32 = 480.0;
+const CARD_WIDTH: f32 = 300.0;
 const DEFAULT_ASPECT: f32 = 9.0 / 16.0;
-/// Width posts in `Layout::Feed` are drawn at (Theme.feed-width in ui/app.slint).
-const FEED_WIDTH: f32 = 640.0; // = Theme.feed-width - 24px padding
-/// Tallest image a feed post shows; taller ones are cut from the top down.
-const FEED_MAX_IMAGE_HEIGHT: f32 = 1600.0;
-/// Rows around the visible one whose images stay loaded.
-const KEEP_ROWS: usize = 8;
-/// Decoded-image cache budget (RGBA bytes); the disk cache has the rest.
+/// Rows (a grid row is a whole page of cards) around the visible one whose images stay loaded.
+const KEEP_ROWS: usize = 3;
 const MAX_DECODED_BYTES: usize = 96 << 20;
+pub const BUFFER_SECS: [u32; 4] = [30, 60, 120, 300];
+pub const RECORD_QUALITY: [&str; 4] = ["source", "720", "480", "off"];
+pub const MAX_PANE_HEIGHT: [u32; 3] = [0, 720, 480];
 
 fn aspect(sec: &model::Section) -> f32 {
     if sec.image_aspect > 0.0 { sec.image_aspect } else { DEFAULT_ASPECT }
 }
 
-fn letter(title: &str) -> String {
+pub fn letter(title: &str) -> String {
     title.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_default()
 }
 
@@ -120,8 +141,15 @@ fn item_data(it: &model::Item, index: usize) -> ItemData {
         thumb: Image::default(),
         has_thumb: false,
         has_image: !it.image.is_empty(),
-        letter: letter(&it.title).into(),
+        letter: letter(if it.subtitle.is_empty() || !it.live { &it.title } else { &it.subtitle }).into(),
         index: index as i32,
+        live: it.live,
+        tags: it.tags.as_str().into(),
+        show_avatar: !it.avatar.is_empty() && it.live,
+        avatar: Image::default(),
+        has_avatar: false,
+        can_add: it.live && !it.channel.is_empty(),
+        round: !it.live && !it.avatar.is_empty(),
     }
 }
 
@@ -134,12 +162,31 @@ fn message_row(text: &str, retry: bool) -> RowData {
 }
 
 impl App {
-    fn ui(&self) -> AppWindow {
+    pub fn ui(&self) -> AppWindow {
         self.ui.upgrade().expect("window alive")
     }
 
-    fn scale(&self) -> f32 {
+    pub fn scale(&self) -> f32 {
         self.ui().window().scale_factor()
+    }
+
+    pub fn demo(&self) -> bool {
+        self.ctx.api.is_demo()
+    }
+
+    /// A message in the status bar that clears itself after a few seconds.
+    pub fn toast(self: &Rc<Self>, text: &str) {
+        self.ui().set_status(text.into());
+        let e = self.status_epoch.get() + 1;
+        self.status_epoch.set(e);
+        let w = Rc::downgrade(self);
+        slint::Timer::single_shot(Duration::from_secs(4), move || {
+            if let Some(app) = w.upgrade()
+                && app.status_epoch.get() == e
+            {
+                app.ui().set_status(if app.demo() { "Demo mode: sample data, no network".into() } else { "".into() });
+            }
+        });
     }
 
     // ------------------------------------------------------------ navigation
@@ -159,14 +206,31 @@ impl App {
         self.push(Route::Search(query.clone()), &format!("Search: {query}"), -1);
     }
 
+    fn item(&self, section: usize, index: usize) -> Option<model::Item> {
+        let stack = self.stack.borrow();
+        let page = stack.last().and_then(|v| v.page.as_ref())?;
+        page.sections.get(section).and_then(|s| s.items.get(index)).cloned()
+    }
+
     fn open(self: &Rc<Self>, section: usize, index: usize) {
-        let item = {
-            let stack = self.stack.borrow();
-            let Some(page) = stack.last().and_then(|v| v.page.as_ref()) else { return };
-            page.sections.get(section).and_then(|s| s.items.get(index)).cloned()
-        };
-        if let Some(it) = item {
-            self.push(Route::Item(it.id.clone()), &it.title, -1);
+        let Some(it) = self.item(section, index) else { return };
+        if let Some(id) = it.id.strip_prefix("vod:") {
+            self.studio_open_vod(id.to_string(), it.title.clone(), it.subtitle.clone());
+            return;
+        }
+        self.push(Route::Item(it.id.clone()), &it.title, -1);
+    }
+
+    pub fn open_channel(self: &Rc<Self>, login: &str) {
+        self.ui().set_view(0);
+        self.push(Route::Item(format!("ch:{login}")), login, -1);
+    }
+
+    fn add_from_card(self: &Rc<Self>, section: usize, index: usize) {
+        if let Some(it) = self.item(section, index)
+            && !it.channel.is_empty()
+        {
+            self.add_pane(&it.channel);
         }
     }
 
@@ -196,7 +260,6 @@ impl App {
         self.show_top();
     }
 
-    /// Shows the top of the stack: from the cache, or loads it.
     fn show_top(self: &Rc<Self>) {
         self.epoch.set(self.epoch.get() + 1);
         self.loading_more.set(false);
@@ -218,8 +281,9 @@ impl App {
         ui.set_loading(true);
         self.set_rows(vec![]);
         let (ctx, epoch) = (self.ctx.clone(), self.epoch.get());
+        let favorites = ctx.config.lock().unwrap().favorites.clone();
         std::thread::spawn(move || {
-            let result = ctx.api.page(&route, None);
+            let result = ctx.api.page(&route, None, &favorites);
             with_app(move |app| app.page_loaded(epoch, result));
         });
     }
@@ -250,7 +314,7 @@ impl App {
     }
 
     fn load_more(self: &Rc<Self>) {
-        if self.loading_more.get() || self.ui().get_loading() {
+        if self.loading_more.get() || self.ui().get_loading() || self.ui().get_view() != 0 {
             return;
         }
         let (route, token) = {
@@ -263,13 +327,11 @@ impl App {
         self.push_row(row(6));
         let (ctx, epoch) = (self.ctx.clone(), self.epoch.get());
         std::thread::spawn(move || {
-            let result = ctx.api.page(&route, Some(&token));
+            let result = ctx.api.page(&route, Some(&token), &[]);
             with_app(move |app| app.more_loaded(epoch, result));
         });
     }
 
-    /// Appends the next part of the page without rebuilding what is shown,
-    /// so the scroll position stays put.
     fn more_loaded(self: &Rc<Self>, epoch: u64, result: anyhow::Result<Page>) {
         if epoch != self.epoch.get() {
             return;
@@ -283,7 +345,7 @@ impl App {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("load more failed: {e:#}");
-                self.ui().set_status(format!("Could not load more: {e}").into());
+                self.toast(&format!("Could not load more: {e}"));
                 return;
             }
         };
@@ -297,10 +359,7 @@ impl App {
             page.continuation = more.continuation;
             let mut adds = Vec::new();
             for (i, sec) in more.sections.into_iter().enumerate() {
-                // An untitled first section continues the last one (same list, next part).
-                let extend = i == 0
-                    && sec.title.is_empty()
-                    && page.sections.last().is_some_and(|l| l.layout == sec.layout);
+                let extend = i == 0 && page.sections.last().is_some_and(|l| l.layout == sec.layout);
                 if extend {
                     let s = page.sections.len() - 1;
                     adds.push(Add::Extend(s, page.sections[s].items.len(), sec.items.clone()));
@@ -326,12 +385,11 @@ impl App {
         let model = Rc::new(VecModel::from(rows));
         self.ui().set_rows(ModelRc::from(model.clone()));
         *self.rows.borrow_mut() = model;
-        self.section_models.borrow_mut().clear();
+        self.chunks.borrow_mut().clear();
         self.row_images.borrow_mut().clear();
         self.loaded_rows.borrow_mut().clear();
     }
 
-    /// Pushes a row and returns its position.
     fn push_row(&self, mut r: RowData) -> usize {
         let rows = self.rows.borrow().clone();
         r.row = rows.row_count() as i32;
@@ -339,28 +397,34 @@ impl App {
         rows.row_count() - 1
     }
 
-    /// Builds the rows for the page on top of the stack.
     fn render(self: &Rc<Self>) {
         self.set_rows(vec![]);
-        let page = match self.stack.borrow().last().and_then(|v| v.page.clone()) {
-            Some(p) => p,
+        let (page, title) = match self.stack.borrow().last() {
+            Some(v) => match v.page.clone() {
+                Some(p) => (p, v.title.clone()),
+                None => return,
+            },
             None => return,
         };
-        if !page.body.is_empty() || !page.image.is_empty() || !page.subtitle.is_empty() {
+        if !page.key.is_empty() {
             let mut hdr = row(4);
             hdr.title = page.title.as_str().into();
             hdr.body = page.body.as_str().into();
             hdr.item.subtitle = page.subtitle.as_str().into();
+            hdr.item.letter = letter(&page.title).into();
+            hdr.key = page.key.as_str().into();
+            hdr.fav = self.is_favorite(&page.key);
             hdr.section = -1;
-            hdr.item.has_image = !page.image.is_empty();
             let pos = self.push_row(hdr);
-            self.request_image(page.image.clone(), (HEADER_WIDTH, HEADER_WIDTH * DEFAULT_ASPECT), Target::Row(pos));
+            self.request_image(page.image.clone(), (96.0, 96.0), Target::Row(pos));
+        } else {
+            self.push_row(RowData { title: title.as_str().into(), body: page.subtitle.as_str().into(), ..row(8) });
         }
         for (s, sec) in page.sections.iter().enumerate() {
             self.add_section(s, sec);
         }
-        if page.sections.iter().all(|s| s.items.is_empty()) && page.body.is_empty() {
-            self.push_row(message_row("Nothing here yet.", false));
+        if page.sections.iter().all(|s| s.items.is_empty()) && page.body.is_empty() && page.subtitle.is_empty() {
+            self.push_row(message_row("Nothing here right now.", false));
         }
     }
 
@@ -368,64 +432,145 @@ impl App {
         if !sec.title.is_empty() {
             self.push_row(RowData { title: sec.title.as_str().into(), section: s as i32, ..row(0) });
         }
-        {
-            let mut models = self.section_models.borrow_mut();
-            if models.len() <= s {
-                models.resize(s + 1, None);
-            }
-        }
-        match sec.layout {
-            Layout::Grid | Layout::Shelf => {
-                let model = Rc::new(VecModel::<ItemData>::default());
-                self.section_models.borrow_mut()[s] = Some(model.clone());
-                let kind = if sec.layout == Layout::Grid { 2 } else { 1 };
-                self.push_row(RowData { items: ModelRc::from(model), section: s as i32, aspect: aspect(sec), ..row(kind) });
-                self.append_items(s, 0, &sec.items);
-            }
-            Layout::List | Layout::Feed => self.append_items(s, 0, &sec.items),
-        }
+        self.append_items(s, 0, &sec.items);
     }
 
-    /// Adds `items` (which start at `start` in section `s`) to what is shown.
+    /// Adds `items` (which start at `start` in section `s`): a new grid or
+    /// shelf row for them, or one list row each.
     fn append_items(self: &Rc<Self>, s: usize, start: usize, items: &[model::Item]) {
-        let model = self.section_models.borrow().get(s).cloned().flatten();
         let (a, layout) = {
             let stack = self.stack.borrow();
             let sec = stack.last().and_then(|v| v.page.as_ref()).and_then(|p| p.sections.get(s));
-            (sec.map_or(DEFAULT_ASPECT, aspect), sec.map_or(Layout::List, |x| x.layout))
+            (sec.map_or(DEFAULT_ASPECT, aspect), sec.map_or(Layout::Grid, |x| x.layout))
         };
-        for (k, it) in items.iter().enumerate() {
-            let index = start + k;
-            let d = item_data(it, index);
-            match &model {
-                Some(m) => {
-                    m.push(d);
-                    self.request_image(it.image.clone(), (CARD_WIDTH, CARD_WIDTH * a), Target::Item(s, index));
+        match layout {
+            Layout::Grid | Layout::Shelf => {
+                let model = Rc::new(VecModel::from(items.iter().enumerate().map(|(k, it)| item_data(it, start + k)).collect::<Vec<_>>()));
+                let kind = if layout == Layout::Grid { 2 } else { 1 };
+                let pos = self.push_row(RowData { items: ModelRc::from(model.clone()), section: s as i32, aspect: a, ..row(kind) });
+                self.chunks.borrow_mut().insert(pos, model);
+                let w = if a > 1.0 { 180.0 } else { CARD_WIDTH };
+                let mut imgs = Vec::new();
+                for (k, it) in items.iter().enumerate() {
+                    // Offline channels: their square picture, drawn round.
+                    let size = if !it.live && !it.avatar.is_empty() { (110.0, 110.0) } else { (w, w * a) };
+                    imgs.push((it.image.clone(), size, Target::Item(pos, k)));
+                    if !it.avatar.is_empty() && it.live {
+                        imgs.push((it.avatar.clone(), (40.0, 40.0), Target::Avatar(pos, k)));
+                    }
                 }
-                None if layout == Layout::Feed => {
-                    let ia = if it.image_aspect > 0.0 { it.image_aspect } else { a };
-                    let pos = self.push_row(RowData { item: d, section: s as i32, aspect: ia, ..row(7) });
-                    let size = (FEED_WIDTH, (FEED_WIDTH * ia).min(FEED_MAX_IMAGE_HEIGHT));
-                    self.lazy_image(pos, it.image.clone(), size);
-                }
-                None => {
-                    let pos = self.push_row(RowData { item: d, section: s as i32, aspect: a, ..row(3) });
-                    let size = ((LIST_HEIGHT / a).clamp(LIST_HEIGHT, 160.0), LIST_HEIGHT);
-                    self.lazy_image(pos, it.image.clone(), size);
+                self.lazy_images(pos, imgs);
+            }
+            Layout::List | Layout::Feed => {
+                for (k, it) in items.iter().enumerate() {
+                    let pos = self.push_row(RowData { item: item_data(it, start + k), section: s as i32, aspect: a, ..row(3) });
+                    self.lazy_images(pos, vec![(it.image.clone(), (160.0, 90.0), Target::Row(pos))]);
                 }
             }
+        }
+    }
+
+    // ------------------------------------------------------------ favorites
+
+    fn is_favorite(&self, login: &str) -> bool {
+        self.ctx.config.lock().unwrap().favorites.iter().any(|f| f.eq_ignore_ascii_case(login))
+    }
+
+    fn header_fav(self: &Rc<Self>) {
+        let key = self.stack.borrow().last().and_then(|v| v.page.as_ref()).map(|p| p.key.clone()).unwrap_or_default();
+        if key.is_empty() {
+            return;
+        }
+        let now_fav = {
+            let mut c = self.ctx.config.lock().unwrap();
+            if let Some(i) = c.favorites.iter().position(|f| f.eq_ignore_ascii_case(&key)) {
+                c.favorites.remove(i);
+                false
+            } else {
+                c.favorites.push(key.to_lowercase());
+                true
+            }
+        };
+        self.ctx.config.lock().unwrap().save();
+        let rows = self.rows.borrow().clone();
+        if let Some(mut r) = rows.row_data(0)
+            && r.kind == 4
+        {
+            r.fav = now_fav;
+            rows.set_row_data(0, r);
+        }
+        self.refresh_rail();
+    }
+
+    fn header_watch(self: &Rc<Self>) {
+        let key = self.stack.borrow().last().and_then(|v| v.page.as_ref()).map(|p| p.key.clone()).unwrap_or_default();
+        if !key.is_empty() {
+            self.add_pane(&key);
+            self.ui().set_view(1);
+            self.view_changed();
+        }
+    }
+
+    /// Reloads the left rail: favorites with their avatars, live ones first.
+    fn refresh_rail(self: &Rc<Self>) {
+        let ctx = self.ctx.clone();
+        let favorites = ctx.config.lock().unwrap().favorites.clone();
+        std::thread::spawn(move || {
+            let page = if favorites.is_empty() {
+                Ok(Page::default())
+            } else {
+                ctx.api.page(&Route::Nav("favorites".into()), None, &favorites)
+            };
+            with_app(move |app| {
+                let Ok(page) = page else { return };
+                let items: Vec<model::Item> = page.sections.into_iter().flat_map(|s| s.items).collect();
+                app.rail.set_vec(
+                    items
+                        .iter()
+                        .map(|it| RailData {
+                            letter: letter(&it.channel).into(),
+                            avatar: Image::default(),
+                            has_avatar: false,
+                            live: it.live,
+                            name: if it.live { format!("{} (live)", it.channel) } else { it.channel.clone() }.into(),
+                        })
+                        .collect::<Vec<_>>(),
+                );
+                *app.rail_logins.borrow_mut() = items.iter().map(|i| i.channel.clone()).collect();
+                for (i, it) in items.iter().enumerate() {
+                    let login = it.channel.clone();
+                    app.load_image(it.avatar.clone(), (30.0, 30.0), move |app, img| {
+                        if app.rail_logins.borrow().get(i) == Some(&login)
+                            && let Some(mut r) = app.rail.row_data(i)
+                        {
+                            r.avatar = img;
+                            r.has_avatar = true;
+                            app.rail.set_row_data(i, r);
+                        }
+                    });
+                }
+            });
+        });
+    }
+
+    fn rail_open(self: &Rc<Self>, i: usize) {
+        let login = self.rail_logins.borrow().get(i).cloned();
+        if let Some(l) = login {
+            self.open_channel(&l);
+        }
+    }
+
+    pub fn view_changed(self: &Rc<Self>) {
+        let v = self.ui().get_view();
+        self.mv_visible(v == 1);
+        if v == 2 {
+            self.studio_refresh_clips();
         }
     }
 
     // ------------------------------------------------------------ images
 
-    /// Downloads (or takes from the caches) an image at `size` logical pixels
-    /// and calls `done` with it on the UI thread. `done` decides whether the
-    /// result is still wanted: capture the epoch of whatever owns the image
-    /// (the page, a side pane, a dialog) and compare it there. Pass the
-    /// image's own aspect in `size` to get it uncropped.
-    fn load_image(self: &Rc<Self>, url: String, size: (f32, f32), done: impl FnOnce(&Rc<App>, Image) + 'static) {
-        // `demo:` images are placeholders: the letter tile stays.
+    pub fn load_image(self: &Rc<Self>, url: String, size: (f32, f32), done: impl FnOnce(&Rc<App>, Image) + 'static) {
         if url.is_empty() || url.starts_with("demo:") {
             return;
         }
@@ -461,7 +606,6 @@ impl App {
         });
     }
 
-    /// An image for the current page, dropped if the page changed meanwhile.
     fn request_image(self: &Rc<Self>, url: String, size: (f32, f32), target: Target) {
         let epoch = self.epoch.get();
         self.load_image(url, size, move |app, img| {
@@ -471,10 +615,11 @@ impl App {
         });
     }
 
-    /// Registers a row's image to load when the row shows up. The first rows
-    /// load right away, since the list creates them before any scroll.
-    fn lazy_image(self: &Rc<Self>, pos: usize, url: String, size: (f32, f32)) {
-        if url.is_empty() {
+    /// Registers a row's images; they load when the ListView creates the row
+    /// (or right away for the first rows) and are dropped when it is far off.
+    fn lazy_images(self: &Rc<Self>, pos: usize, imgs: Vec<(String, (f32, f32), Target)>) {
+        let imgs: Vec<_> = imgs.into_iter().filter(|i| !i.0.is_empty()).collect();
+        if imgs.is_empty() {
             return;
         }
         {
@@ -482,33 +627,35 @@ impl App {
             if ri.len() <= pos {
                 ri.resize(pos + 1, None);
             }
-            ri[pos] = Some((url, size));
+            ri[pos] = Some(imgs);
         }
-        if pos < 8 {
+        if pos < 6 {
             self.load_row(pos);
         }
     }
 
     fn load_row(self: &Rc<Self>, pos: usize) {
-        let Some((url, size)) = self.row_images.borrow().get(pos).cloned().flatten() else { return };
+        let Some(imgs) = self.row_images.borrow().get(pos).cloned().flatten() else { return };
         if self.loaded_rows.borrow_mut().insert(pos) {
-            self.request_image(url, size, Target::Row(pos));
+            for (url, size, target) in imgs {
+                self.request_image(url, size, target);
+            }
         }
     }
 
-    /// The ListView created row `pos` (it is on or near the screen): load the
-    /// images around it and release the ones far away. They come back from
-    /// the disk cache when the user scrolls back.
     fn row_visible(self: &Rc<Self>, pos: usize) {
         let n = self.row_images.borrow().len();
-        for i in pos.saturating_sub(3)..(pos + 6).min(n) {
+        for i in pos.saturating_sub(2)..(pos + 4).min(n) {
             self.load_row(i);
         }
         let far: Vec<usize> =
             self.loaded_rows.borrow().iter().copied().filter(|&i| i + KEEP_ROWS < pos || i > pos + KEEP_ROWS).collect();
         for i in far {
             self.loaded_rows.borrow_mut().remove(&i);
-            self.set_image(Target::Row(i), None);
+            let imgs = self.row_images.borrow().get(i).cloned().flatten().unwrap_or_default();
+            for (_, _, target) in imgs {
+                self.set_image(target, None);
+            }
         }
     }
 
@@ -516,11 +663,22 @@ impl App {
         let has = img.is_some();
         let img = img.unwrap_or_default();
         match target {
-            Target::Item(s, i) => {
-                let Some(m) = self.section_models.borrow().get(s).cloned().flatten() else { return };
+            Target::Item(row, i) | Target::Avatar(row, i) => {
+                let Some(m) = self.chunks.borrow().get(&row).cloned() else { return };
                 if let Some(mut d) = m.row_data(i) {
-                    d.thumb = img;
-                    d.has_thumb = has;
+                    if matches!(target, Target::Avatar(..)) {
+                        if !has && !d.has_avatar {
+                            return;
+                        }
+                        d.avatar = img;
+                        d.has_avatar = has;
+                    } else {
+                        if !has && !d.has_thumb {
+                            return;
+                        }
+                        d.thumb = img;
+                        d.has_thumb = has;
+                    }
                     m.set_row_data(i, d);
                 }
             }
@@ -537,23 +695,43 @@ impl App {
         }
     }
 
-    // ------------------------------------------------------------ misc
-
     fn current_web_url(&self) -> String {
         let stack = self.stack.borrow();
         stack.last().and_then(|v| v.page.as_ref()).map(|p| p.web_url.clone()).unwrap_or_default()
+    }
+
+    // ------------------------------------------------------------ settings
+
+    fn settings_changed(self: &Rc<Self>) {
+        let ui = self.ui();
+        let (buffer, quality, maxq) = (
+            BUFFER_SECS[(ui.get_set_buffer().max(0) as usize).min(3)],
+            RECORD_QUALITY[(ui.get_set_record().max(0) as usize).min(3)].to_string(),
+            MAX_PANE_HEIGHT[(ui.get_set_maxq().max(0) as usize).min(2)],
+        );
+        let restart = {
+            let mut c = self.ctx.config.lock().unwrap();
+            let restart = c.record_quality != quality;
+            c.buffer_secs = buffer;
+            c.record_quality = quality;
+            c.max_pane_height = maxq;
+            c.save();
+            restart
+        };
+        self.mv_settings_changed(buffer, restart);
     }
 }
 
 #[derive(Clone, Copy)]
 enum Target {
-    /// Item `i` of grid/shelf section `s`.
+    /// Card `i` of the grid/shelf row at a row position.
     Item(usize, usize),
-    /// A list row or the detail header, by row position.
+    Avatar(usize, usize),
+    /// A list row or the channel header, by row position.
     Row(usize),
 }
 
-fn open_url(url: &str) {
+pub fn open_url(url: &str) {
     if url.is_empty() {
         return;
     }
@@ -563,12 +741,16 @@ fn open_url(url: &str) {
 }
 
 fn usage() -> ! {
-    println!("Streambox {}\n\nUsage: streambox [--demo]\n\n  --demo   sample data, no network or sign-in", env!("CARGO_PKG_VERSION"));
+    println!(
+        "Streambox {}\n\nUsage: streambox [--demo] [channel…]\n\n  --demo   sample data, no network\n  channel  open these channels in the multi-view",
+        env!("CARGO_PKG_VERSION")
+    );
     std::process::exit(0)
 }
 
 fn main() -> anyhow::Result<()> {
     let mut demo = false;
+    let mut channels = Vec::new();
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
             "--demo" => demo = true,
@@ -576,7 +758,8 @@ fn main() -> anyhow::Result<()> {
                 println!("{}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
-            _ => usage(),
+            a if a.starts_with('-') => usage(),
+            a => channels.push(a.to_string()),
         }
     }
 
@@ -588,7 +771,6 @@ fn main() -> anyhow::Result<()> {
         .build()
         .into();
 
-    // macOS: draw under a transparent title bar, like most modern Mac apps.
     #[cfg(target_os = "macos")]
     {
         use slint::winit_030::winit::platform::macos::WindowAttributesExtMacOS;
@@ -615,13 +797,22 @@ fn main() -> anyhow::Result<()> {
     if demo {
         ui.set_status("Demo mode: sample data, no network".into());
     }
+    ui.set_set_buffer(BUFFER_SECS.iter().position(|&b| b == cfg.buffer_secs).unwrap_or(2) as i32);
+    ui.set_set_record(RECORD_QUALITY.iter().position(|&q| q == cfg.record_quality).unwrap_or(0) as i32);
+    ui.set_set_maxq(MAX_PANE_HEIGHT.iter().position(|&q| q == cfg.max_pane_height).unwrap_or(0) as i32);
+    ui.set_clips_folder(clip::clips_dir().display().to_string().into());
+    ui.set_layout(cfg.layout);
+    ui.set_chat_visible(cfg.chat_visible);
 
     let start_nav = cfg.start_nav.min(api::NAV.len() - 1);
+    let restore: Vec<String> = if channels.is_empty() { cfg.panes.clone() } else { channels };
     let ctx = Arc::new(Ctx {
-        api: api::Client::new(agent.clone(), demo),
+        api: Arc::new(api::Client::new(agent.clone(), demo)),
         thumbs: thumbs::Loader::new(agent, config::cache_dir().join("images")),
         config: Mutex::new(cfg),
     });
+    let rail = Rc::new(VecModel::default());
+    ui.set_rail(ModelRc::from(rail.clone()));
     let app = Rc::new(App {
         ui: ui.as_weak(),
         ctx,
@@ -629,15 +820,19 @@ fn main() -> anyhow::Result<()> {
         epoch: Cell::new(0),
         loading_more: Cell::new(false),
         rows: RefCell::new(Rc::new(VecModel::default())),
-        section_models: RefCell::new(Vec::new()),
+        chunks: RefCell::new(HashMap::new()),
         images: RefCell::new(HashMap::new()),
         images_bytes: Cell::new(0),
         row_images: RefCell::new(Vec::new()),
         loaded_rows: RefCell::new(Default::default()),
+        rail,
+        rail_logins: RefCell::new(Vec::new()),
+        mv: views::MultiView::new(&ui),
+        studio: studio::Studio::new(&ui),
+        status_epoch: Cell::new(0),
     });
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
 
-    // Wires a UI callback to an App method through a weak reference.
     macro_rules! cb {
         ($on:ident, |$app:ident $(, $arg:ident)*| $body:expr) => {{
             let w = Rc::downgrade(&app);
@@ -653,10 +848,16 @@ fn main() -> anyhow::Result<()> {
     cb!(on_reload, |a| a.reload());
     cb!(on_search, |a, q| a.search(q.to_string()));
     cb!(on_open, |a, s, i| a.open(s as usize, i as usize));
+    cb!(on_add, |a, s, i| a.add_from_card(s as usize, i as usize));
     cb!(on_load_more, |a| a.load_more());
     cb!(on_row_visible, |a, i| a.row_visible(i as usize));
     cb!(on_open_in_browser, |a| open_url(&a.current_web_url()));
     cb!(on_open_site, |_a| open_url(api::SITE_URL));
+    cb!(on_header_watch, |a| a.header_watch());
+    cb!(on_header_fav, |a| a.header_fav());
+    cb!(on_rail_open, |a, i| a.rail_open(i as usize));
+    cb!(on_view_changed, |a| a.view_changed());
+    cb!(on_settings_changed, |a| a.settings_changed());
     cb!(on_toggle_maximize, |a| {
         use slint::winit_030::WinitWindowAccessor;
         let _ = a.ui().window().with_winit_window(|w| w.set_maximized(!w.is_maximized()));
@@ -665,17 +866,78 @@ fn main() -> anyhow::Result<()> {
         use slint::winit_030::WinitWindowAccessor;
         let _ = a.ui().window().with_winit_window(|w| w.drag_window());
     });
+    // Multi-view
+    cb!(on_pane_focus, |a, i| a.pane_focus(i));
+    cb!(on_pane_close, |a, i| a.pane_close(i));
+    cb!(on_pane_clip, |a, i| a.pane_clip(i));
+    cb!(on_pane_promote, |a, i| a.pane_promote(i));
+    cb!(on_pane_pause, |a, i| a.pane_pause(i));
+    cb!(on_pane_volume, |a, i, v| a.pane_volume(i, v));
+    cb!(on_pane_area, |a, i, w, h| a.pane_area(i, w, h));
+    cb!(on_add_channel, |a, t| a.add_pane(t.trim()));
+    cb!(on_layout_changed, |a| a.mv_save());
+    cb!(on_chat_toggled, |a| a.mv_save());
+    cb!(on_mute_all, |a| a.mute_all());
+    // Studio
+    cb!(on_studio_pick, |a, i| a.studio_pick(i as usize));
+    cb!(on_studio_seek, |a, t| a.studio_seek(t as f64));
+    cb!(on_studio_toggle_play, |a| a.studio_toggle_play());
+    cb!(on_studio_step, |a, d| a.studio_step(d));
+    cb!(on_studio_set_in, |a| a.studio_set_in(None));
+    cb!(on_studio_set_out, |a| a.studio_set_out(None));
+    cb!(on_studio_set_in_at, |a, t| a.studio_set_in(Some(t as f64)));
+    cb!(on_studio_set_out_at, |a, t| a.studio_set_out(Some(t as f64)));
+    cb!(on_studio_toggle_loop, |a| a.studio_toggle_loop());
+    cb!(on_studio_last, |a, s| a.studio_last(s as f64));
+    cb!(on_studio_area, |a, w, h| a.studio_area(w, h));
+    cb!(on_studio_export, |a| a.studio_export());
+    cb!(on_studio_cancel, |a| a.studio_cancel());
+    cb!(on_studio_options_changed, |a| a.studio_options_changed());
+    cb!(on_clip_open, |a, i| a.clip_open(i as usize));
+    cb!(on_clip_reveal, |a, i| a.clip_reveal(i as usize));
+    cb!(on_open_clips_folder, |_a| {
+        let dir = clip::clips_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        open_url(&dir.to_string_lossy());
+    });
 
     app.navigate(start_nav);
+    app.refresh_rail();
+    app.mv_start();
+    app.studio_start();
+    for login in restore {
+        app.add_pane(&login);
+    }
+    if !app.mv.is_empty() {
+        ui.set_view(1);
+    }
+    app.view_changed();
+    // Housekeeping once a second: pane quality, buffer status; favorites every 2 minutes.
+    let timer = slint::Timer::default();
+    {
+        let w = Rc::downgrade(&app);
+        let ticks = Cell::new(0u32);
+        timer.start(slint::TimerMode::Repeated, Duration::from_secs(1), move || {
+            if let Some(a) = w.upgrade() {
+                a.mv_tick();
+                ticks.set(ticks.get() + 1);
+                if ticks.get() % 120 == 0 {
+                    a.refresh_rail();
+                }
+            }
+        });
+    }
     ui.run()?;
+    drop(timer);
 
-    // Save the window size for next time.
     {
         let size = ui.window().size().to_logical(ui.window().scale_factor());
         let mut c = app.ctx.config.lock().unwrap();
         c.window = Some((size.width, size.height));
-        c.save();
     }
+    app.mv_save();
+    app.mv_shutdown();
+    app.studio_shutdown();
     APP.with(|a| a.borrow_mut().take());
     Ok(())
 }

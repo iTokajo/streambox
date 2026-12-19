@@ -1,0 +1,275 @@
+//! Replay buffer: while a pane plays, this keeps the last few minutes of its
+//! stream on disk (2-second MPEG-TS segments straight from Twitch's CDN, at
+//! the recording quality, independent of what the pane shows). Ad segments
+//! are skipped. A snapshot concatenates the segments into one .ts file the
+//! clip studio opens; MPEG-TS can be joined byte for byte.
+
+use crate::api::Client;
+use crate::hls;
+use anyhow::{Result, anyhow};
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug)]
+pub struct SegFile {
+    pub duration: f64,
+    pub path: PathBuf,
+    /// Wall-clock start (unix seconds).
+    pub time: f64,
+}
+
+/// A frozen copy of a buffer, for the studio.
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    pub path: PathBuf,
+    pub duration: f64,
+    /// Wall-clock time of the snapshot's first frame (unix seconds), to line
+    /// up two channels' snapshots for multi-POV clips.
+    pub start_time: f64,
+    /// Resolution label of the recording ("1080p60").
+    pub quality: String,
+}
+
+struct State {
+    stop: AtomicBool,
+    max_secs: AtomicU32,
+    segs: Mutex<VecDeque<SegFile>>,
+    status: Mutex<String>,
+    quality: Mutex<String>,
+    dir: PathBuf,
+}
+
+pub struct Recorder {
+    state: Arc<State>,
+}
+
+/// Which variant to record: "source", "720", "480".
+pub fn pick_variant<'a>(variants: &'a [hls::Variant], quality: &str) -> Option<&'a hls::Variant> {
+    match quality.parse::<u32>() {
+        Ok(h) => hls::pick_for_height(variants, h, h),
+        Err(_) => hls::best(variants),
+    }
+}
+
+impl Recorder {
+    /// Starts recording `login` into `dir` (emptied first), keeping `max_secs`.
+    pub fn start(api: Arc<Client>, login: String, quality: String, max_secs: u32, dir: PathBuf) -> Self {
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let state = Arc::new(State {
+            stop: AtomicBool::new(false),
+            max_secs: AtomicU32::new(max_secs.max(10)),
+            segs: Mutex::new(VecDeque::new()),
+            status: Mutex::new("starting".into()),
+            quality: Mutex::new(String::new()),
+            dir,
+        });
+        let st = state.clone();
+        let _ = std::thread::Builder::new().name(format!("rec-{login}")).spawn(move || run(&api, &login, &quality, &st));
+        Self { state }
+    }
+
+    pub fn set_max_secs(&self, secs: u32) {
+        self.state.max_secs.store(secs.max(10), Ordering::Relaxed);
+    }
+
+    /// Seconds of stream currently held.
+    pub fn buffered(&self) -> f64 {
+        self.state.segs.lock().unwrap().iter().map(|s| s.duration).sum()
+    }
+
+    pub fn status(&self) -> String {
+        self.state.status.lock().unwrap().clone()
+    }
+
+    /// A handle that can take snapshots from another thread.
+    pub fn snapshotter(&self) -> Snapshotter {
+        Snapshotter(self.state.clone())
+    }
+}
+
+/// Takes snapshots of a recorder's buffer (safe to move to a worker thread).
+pub struct Snapshotter(Arc<State>);
+
+impl Snapshotter {
+    /// Joins the buffer into `out` (MPEG-TS). Fails if nothing is buffered yet.
+    pub fn snapshot(&self, out: &Path) -> Result<Snapshot> {
+        let segs: Vec<SegFile> = self.0.segs.lock().unwrap().iter().cloned().collect();
+        if segs.is_empty() {
+            return Err(anyhow!("Nothing recorded yet: the buffer fills while the stream plays"));
+        }
+        write_joined(&segs, out)?;
+        Ok(Snapshot {
+            path: out.to_path_buf(),
+            duration: segs.iter().map(|s| s.duration).sum(),
+            start_time: segs[0].time,
+            quality: self.0.quality.lock().unwrap().clone(),
+        })
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        self.state.stop.store(true, Ordering::Relaxed);
+        // The thread removes the folder when it sees the flag; do it here too
+        // in case it is blocked on the network.
+        let dir = self.state.dir.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(3));
+            let _ = std::fs::remove_dir_all(dir);
+        });
+    }
+}
+
+pub fn write_joined(segs: &[SegFile], out: &Path) -> Result<()> {
+    use std::io::Write;
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut f = std::io::BufWriter::new(std::fs::File::create(out)?);
+    for s in segs {
+        // A segment trimmed away meanwhile is skipped rather than failing the clip.
+        if let Ok(bytes) = std::fs::read(&s.path) {
+            f.write_all(&bytes)?;
+        }
+    }
+    f.flush()?;
+    Ok(())
+}
+
+fn run(api: &Client, login: &str, quality: &str, st: &State) {
+    let mut media_url = String::new();
+    let mut last_seq: Option<u64> = None;
+    let mut last_time = 0.0f64;
+    let mut failures = 0u32;
+    let mut resolved_at = Instant::now();
+    while !st.stop.load(Ordering::Relaxed) {
+        // (Re)resolve the variant: at start, after errors, and every 15 minutes
+        // (playlist URLs carry an expiring token).
+        if media_url.is_empty() || resolved_at.elapsed() > Duration::from_secs(900) {
+            match api.live_master(login) {
+                Ok(text) => {
+                    let variants = hls::parse_master(&text);
+                    match pick_variant(&variants, quality) {
+                        Some(v) => {
+                            media_url = v.url.clone();
+                            *st.quality.lock().unwrap() = v.label();
+                            resolved_at = Instant::now();
+                        }
+                        None => set_status(st, "no video variant"),
+                    }
+                }
+                Err(e) => {
+                    set_status(st, &format!("{e}"));
+                    sleep_unless_stopped(st, 10);
+                    continue;
+                }
+            }
+        }
+        let pl = match api.get_text(&media_url) {
+            Ok(t) => {
+                failures = 0;
+                hls::parse_media(&t)
+            }
+            Err(e) => {
+                failures += 1;
+                set_status(st, &format!("{e}"));
+                if failures >= 2 {
+                    media_url.clear();
+                }
+                sleep_unless_stopped(st, 3);
+                continue;
+            }
+        };
+        let mut skipped_ad = false;
+        for seg in &pl.segments {
+            if st.stop.load(Ordering::Relaxed) {
+                break;
+            }
+            if last_seq.is_some_and(|l| seg.seq <= l) {
+                continue;
+            }
+            // First poll: start near the live edge, not the whole window.
+            if last_seq.is_none() && seg.seq + 3 < pl.segments.last().map_or(0, |s| s.seq) {
+                continue;
+            }
+            last_seq = Some(seg.seq);
+            if seg.ad {
+                skipped_ad = true;
+                continue;
+            }
+            match api.get_bytes(&seg.url) {
+                Ok(bytes) => {
+                    let path = st.dir.join(format!("{:012}.ts", seg.seq));
+                    if std::fs::write(&path, bytes).is_err() {
+                        continue;
+                    }
+                    let time = seg.time.unwrap_or(if last_time > 0.0 { last_time } else { now() });
+                    last_time = time + seg.duration;
+                    let mut segs = st.segs.lock().unwrap();
+                    segs.push_back(SegFile { duration: seg.duration, path, time });
+                    let max = st.max_secs.load(Ordering::Relaxed) as f64;
+                    while segs.iter().map(|s| s.duration).sum::<f64>() > max && segs.len() > 1 {
+                        if let Some(old) = segs.pop_front() {
+                            let _ = std::fs::remove_file(old.path);
+                        }
+                    }
+                }
+                Err(e) => set_status(st, &format!("segment: {e}")),
+            }
+        }
+        set_status(st, if skipped_ad { "ad break skipped" } else { "recording" });
+        if pl.ended {
+            set_status(st, "stream ended");
+            sleep_unless_stopped(st, 10);
+            media_url.clear();
+            continue;
+        }
+        // Poll at about half the segment length.
+        sleep_unless_stopped(st, 1);
+    }
+    let _ = std::fs::remove_dir_all(&st.dir);
+}
+
+fn set_status(st: &State, s: &str) {
+    *st.status.lock().unwrap() = s.to_string();
+}
+
+fn sleep_unless_stopped(st: &State, secs: u64) {
+    for _ in 0..secs * 4 {
+        if st.stop.load(Ordering::Relaxed) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn now() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn joins_segments_in_order() {
+        let dir = std::env::temp_dir().join(format!("streambox-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut segs = Vec::new();
+        for i in 0..3u64 {
+            let p = dir.join(format!("{i}.ts"));
+            std::fs::write(&p, [i as u8; 188]).unwrap();
+            segs.push(SegFile { duration: 2.0, path: p, time: i as f64 * 2.0 });
+        }
+        let out = dir.join("out.ts");
+        write_joined(&segs, &out).unwrap();
+        let bytes = std::fs::read(&out).unwrap();
+        assert_eq!(bytes.len(), 3 * 188);
+        assert_eq!(bytes[188 * 2], 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

@@ -31,6 +31,8 @@ pub struct Page {
     pub continuation: Option<String>,
     /// The page on the website, for "Open in browser" and "Copy link".
     pub web_url: String,
+    /// Channel login for channel pages (enables "Watch" and "Favorite").
+    pub key: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -76,4 +78,13 @@ pub struct Item {
     pub body: String,
     /// The item on the website.
     pub web_url: String,
+    /// Channel avatar (round, next to the title).
+    pub avatar: String,
+    /// Tag pills, joined with " · ".
+    pub tags: String,
+    /// A live stream: draws the LIVE pill and allows "+ add to multi-view".
+    pub live: bool,
+    pub viewers: u64,
+    /// Channel login, when the item belongs to a channel.
+    pub channel: String,
 }

@@ -15,6 +15,9 @@ anyhow = "1"
 open = "5"
 # UI: Slint with the software renderer (no GPU process, low memory, same look everywhere).
 slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "software-renderer-systemfonts", "software-renderer-path", "unstable-winit-030", "image-default-formats", "accessibility"] }
+# libmpv, loaded at run time (bundled with the app; see packaging/bundle.env).
+libloading = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
 
 [build-dependencies]

@@ -87,24 +87,24 @@ unofficial client used at the user's own risk.
 
 ## 10. Milestones
 
-### M1: watch many, hear one, clip (first release v0.1.0)
-- [ ] 2×2 multi-view playing live, CPU measured on this Mac (target: < 150% for 4×480p)
-- [ ] libmpv players per pane, per-pane quality from size, audio focus (click / 1–9), volume
-- [ ] Browse live + categories + category page, search, channel page; "+ add to multi-view"
+Decided in the interview (2026-12-19): up to 4 panes; read-only chat, all
+clip tools (vertical/square crop, GIF/WebM, VOD clips, multi-POV
+side-by-side) in v0.1.0; dark theme only; ToS risk accepted by the user.
+
+### M1: v0.1.0
+- [ ] 2×2 multi-view playing live, CPU measured on this Mac
+- [ ] libmpv player per pane, quality from pane size, audio focus (click / 1–4), volume, layouts (1, 1+1, 2×2, 1 big + 3)
+- [ ] Browse live + categories + category page, search, channel page with past broadcasts; "+ add to multi-view"
 - [ ] Local favorites + left rail
-- [ ] Replay buffer per pane (default 2 min, source or viewing quality), ad segments dropped
-- [ ] Clip studio: open buffer, scrub, in/out, preview loop, export MP4 (fast copy or precise re-encode)
+- [ ] Read-only chat column following the audio pane
+- [ ] Replay buffer per pane (default 2 min), ad segments dropped
+- [ ] Clip studio: buffer or VOD range, scrub, frame step, in/out, preview loop
+- [ ] Export: MP4 fast (copy) / precise, WebM, GIF; 16:9 / 9:16 / 1:1 crop with movable box; resolution, speed
+- [ ] Multi-POV: two panes' buffers side by side (or stacked for 9:16) in one clip
+- [ ] Clips library (open, reveal, delete)
 - [ ] Twitch dark look, Inter, monogram icon, `--demo` for every screen
 - [ ] macOS bundle with libmpv + ffmpeg; release workflow green on all platforms; v0.1.0 published
 
-### M2: deeper clipping and chat
-- [ ] Read-only chat column (anonymous IRC), per focused pane or tabbed
-- [ ] Export: vertical 9:16 with draggable crop, square, GIF, WebM, speed, resolution
-- [ ] Clip from VODs (past broadcasts) by range
-- [ ] Clips library (rename, reveal in folder, delete)
-- [ ] Multi-view layouts saved and restored
-
-### M3: desktop integration and account
-- [ ] Notifications when favorites go live; media keys
-- [ ] Optional Twitch sign-in (device flow, own client id): followed channels, chat sending
-- [ ] Side-by-side multi-POV clip from two panes' buffers
+### M2
+- [ ] Saved multi-view layouts, notifications when favorites go live, media keys
+- [ ] Optional Twitch sign-in (device flow, own client id): followed channels, sending chat

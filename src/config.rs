@@ -16,6 +16,20 @@ pub struct Config {
     pub start_nav: usize,
     /// Session for the site (tokens, cookies). Empty when signed out.
     pub session: Session,
+    /// Favorite channels (logins), shown in the left rail and Favorites.
+    pub favorites: Vec<String>,
+    /// Channels open in the multi-view, restored on start.
+    pub panes: Vec<String>,
+    /// Multi-view layout: 0 grid, 1 one big + small.
+    pub layout: i32,
+    pub chat_visible: bool,
+    /// Replay buffer length per pane, in seconds.
+    pub buffer_secs: u32,
+    /// Replay buffer quality: "source", "720", "480", or "off".
+    pub record_quality: String,
+    /// Highest quality a pane plays (0 = by pane size only).
+    pub max_pane_height: u32,
+    pub volume: f32,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -30,7 +44,19 @@ pub struct Session {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { window: None, start_nav: 0, session: Session::default() }
+        Self {
+            window: None,
+            start_nav: 0,
+            session: Session::default(),
+            favorites: Vec::new(),
+            panes: Vec::new(),
+            layout: 0,
+            chat_visible: true,
+            buffer_secs: 120,
+            record_quality: "source".into(),
+            max_pane_height: 0,
+            volume: 0.8,
+        }
     }
 }
 
