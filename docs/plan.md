@@ -121,5 +121,7 @@ side-by-side) in v0.1.0; dark theme only; ToS risk accepted by the user.
 - [x] Studio: Back to streams, discard grabbed clips, Clear, Esc
 - [x] Join several segments into one clip
 - [x] Layout editor: canvas 16:9 / 9:16 / 1:1 with layers (area of a buffer → area of the output), live synced preview, Output and Source views, presets (Full, Cam + game, Side by side, Stacked, Picture in picture), per-buffer sync nudges, audio choice, in/out snapped to the range all layers cover
+- [x] Studio redesign: multi-track timeline (filmstrip + waveform per buffer), drag a track to sync, Auto-sync by matching sound (refuses when the sound doesn't match), layer list with thumbnails and drag-to-reorder, edges and corners resize, shared edges move both layers, snapping guides, safe-area overlay, undo/redo, export presets (Shorts/TikTok, YouTube, Square, GIF)
+- [ ] Auto-sync confirmed live on two streams of the same event (unit-tested only)
 - [ ] Saved multi-view layouts, notifications when favorites go live, media keys
 - [ ] Bonus-chest claim confirmed in a long session; chat sending tried by the user

@@ -22,6 +22,7 @@ mod mpv;
 mod recorder;
 mod studio;
 mod thumbs;
+mod timeline;
 mod views;
 
 use config::Config;
@@ -1081,7 +1082,14 @@ fn main() -> anyhow::Result<()> {
     cb!(on_comp_crop_move, |a, i, x, y| a.comp_crop_move(i as usize, x, y));
     cb!(on_comp_crop_resize, |a, i, w| a.comp_crop_resize(i as usize, w));
     cb!(on_comp_crop_draw, |a, i, x, y, w, h| a.comp_crop_draw(i as usize, x, y, w, h));
-    cb!(on_comp_seam_drag, |a, k, p| a.comp_seam_drag(k as usize, p));
+    cb!(on_comp_reorder, |a, f, t| a.comp_reorder(f as usize, t as usize));
+    cb!(on_comp_gesture_begin, |a| a.comp_gesture_begin());
+    cb!(on_comp_gesture_end, |a| a.comp_gesture_end());
+    cb!(on_comp_undo, |a| a.comp_undo());
+    cb!(on_comp_redo, |a| a.comp_redo());
+    cb!(on_comp_track_nudge, |a, k, v| a.comp_set_track_nudge(k as usize, v));
+    cb!(on_comp_auto_sync, |a, k| a.comp_auto_sync(k as usize));
+    cb!(on_comp_export_preset, |a, k| a.comp_export_preset(k as usize));
     cb!(on_comp_shape, |a, r| a.comp_shape(r));
     cb!(on_comp_set_dest, |a, i, x, y, w, h| a.comp_set_dest(i as usize, x, y, w, h));
     cb!(on_comp_add, |a, k| a.comp_add(k as usize));

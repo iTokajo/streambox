@@ -153,6 +153,12 @@ impl App {
     pub fn studio_duration(&self) -> f64 {
         self.studio.duration.get()
     }
+    pub fn studio_in(&self) -> f64 {
+        self.studio.in_pt.get()
+    }
+    pub fn studio_out(&self) -> f64 {
+        self.studio.out_pt.get()
+    }
     pub fn studio_set_main_mute(&self, mute: bool) {
         if let Some(p) = self.studio.player.borrow().as_ref() {
             p.set("mute", if mute { "yes" } else { "no" });

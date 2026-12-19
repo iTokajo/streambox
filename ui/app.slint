@@ -108,13 +108,25 @@ export struct LayerData {
     audio: bool,
 }
 
-// Where two layers meet in the output: a line at `pos` (fraction of height
-// for horizontal seams, of width for vertical), from `from` over `len`.
-export struct SeamData {
-    horizontal: bool,
-    pos: float,
-    from: float,
+// A buffer's row in the studio timeline.
+export struct TrackData {
+    label: string,
+    strip: image,
+    has-strip: bool,
+    wave: image,
+    has-wave: bool,
+    // Where the buffer's start sits on the main timeline, and its length (s).
+    start: float,
     len: float,
+    main: bool,
+    nudge: float,
+    audio: bool,
+}
+
+// A snapping guide line in the output (fraction of width or height).
+export struct GuideData {
+    vertical: bool,
+    pos: float,
 }
 
 export struct SourceData {
@@ -178,6 +190,10 @@ export global Icons {
     out property <string> loop: "M7 7h10v3l4-4-4-4v3H5v6h2V7zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2v4z";
     out property <string> points: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16zm0-14a6 6 0 0 0-6 6h2a4 4 0 0 1 4-4V6z";
     out property <string> person: "M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z";
+    out property <string> undo: "M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z";
+    out property <string> redo: "M18.4 10.6C16.55 8.99 14.15 8 11.5 8c-4.65 0-8.58 3.03-9.96 7.22L3.9 16c1.05-3.19 4.05-5.5 7.6-5.5 1.95 0 3.73.72 5.12 1.88L13 16h9V7l-3.6 3.6z";
+    out property <string> up: "M7.41 15.41L12 10.83l4.59 4.58L18 14l-6-6-6 6z";
+    out property <string> down: "M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z";
     out property <string> folder: "M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z";
 }
 
@@ -930,34 +946,36 @@ component EdgeHandles inherits Rectangle {
     in property <bool> show;
     in property <string> name;
     callback set(float, float, float, float);
+    callback begin();
+    callback end();
     property <length> t: 10px;
     // Edges
     Rectangle {
         x: 0; y: root.t; width: root.t; height: root.height - 2 * root.t;
         accessible-role: slider; accessible-label: "Resize " + root.name + " from the left";
-        TouchArea { mouse-cursor: ew-resize; moved => { if (self.pressed) { root.set(root.rx + (self.mouse-x - self.pressed-x) / root.pw, root.ry, root.rw - (self.mouse-x - self.pressed-x) / root.pw, root.rh); } } }
+        TouchArea { pointer-event(e) => { if (e.kind == PointerEventKind.down) { root.begin(); } else if (e.kind == PointerEventKind.up) { root.end(); } } mouse-cursor: ew-resize; moved => { if (self.pressed) { root.set(root.rx + (self.mouse-x - self.pressed-x) / root.pw, root.ry, root.rw - (self.mouse-x - self.pressed-x) / root.pw, root.rh); } } }
     }
     Rectangle {
         x: root.width - root.t; y: root.t; width: root.t; height: root.height - 2 * root.t;
         accessible-role: slider; accessible-label: "Resize " + root.name + " from the right";
-        TouchArea { mouse-cursor: ew-resize; moved => { if (self.pressed) { root.set(root.rx, root.ry, root.rw + (self.mouse-x - self.pressed-x) / root.pw, root.rh); } } }
+        TouchArea { pointer-event(e) => { if (e.kind == PointerEventKind.down) { root.begin(); } else if (e.kind == PointerEventKind.up) { root.end(); } } mouse-cursor: ew-resize; moved => { if (self.pressed) { root.set(root.rx, root.ry, root.rw + (self.mouse-x - self.pressed-x) / root.pw, root.rh); } } }
     }
     Rectangle {
         x: root.t; y: 0; width: root.width - 2 * root.t; height: root.t;
         accessible-role: slider; accessible-label: "Resize " + root.name + " from the top";
-        TouchArea { mouse-cursor: ns-resize; moved => { if (self.pressed) { root.set(root.rx, root.ry + (self.mouse-y - self.pressed-y) / root.ph, root.rw, root.rh - (self.mouse-y - self.pressed-y) / root.ph); } } }
+        TouchArea { pointer-event(e) => { if (e.kind == PointerEventKind.down) { root.begin(); } else if (e.kind == PointerEventKind.up) { root.end(); } } mouse-cursor: ns-resize; moved => { if (self.pressed) { root.set(root.rx, root.ry + (self.mouse-y - self.pressed-y) / root.ph, root.rw, root.rh - (self.mouse-y - self.pressed-y) / root.ph); } } }
     }
     Rectangle {
         x: root.t; y: root.height - root.t; width: root.width - 2 * root.t; height: root.t;
         accessible-role: slider; accessible-label: "Resize " + root.name + " from the bottom";
-        TouchArea { mouse-cursor: ns-resize; moved => { if (self.pressed) { root.set(root.rx, root.ry, root.rw, root.rh + (self.mouse-y - self.pressed-y) / root.ph); } } }
+        TouchArea { pointer-event(e) => { if (e.kind == PointerEventKind.down) { root.begin(); } else if (e.kind == PointerEventKind.up) { root.end(); } } mouse-cursor: ns-resize; moved => { if (self.pressed) { root.set(root.rx, root.ry, root.rw, root.rh + (self.mouse-y - self.pressed-y) / root.ph); } } }
     }
     // Corners
     Rectangle {
         x: 0; y: 0; width: root.t; height: root.t;
         background: root.show ? Theme.accent : transparent;
         accessible-role: slider; accessible-label: "Resize " + root.name + " from the top left";
-        TouchArea { mouse-cursor: nwse-resize; moved => { if (self.pressed) {
+        TouchArea { pointer-event(e) => { if (e.kind == PointerEventKind.down) { root.begin(); } else if (e.kind == PointerEventKind.up) { root.end(); } } mouse-cursor: nwse-resize; moved => { if (self.pressed) {
             root.set(root.rx + (self.mouse-x - self.pressed-x) / root.pw, root.ry + (self.mouse-y - self.pressed-y) / root.ph,
                      root.rw - (self.mouse-x - self.pressed-x) / root.pw, root.rh - (self.mouse-y - self.pressed-y) / root.ph); } } }
     }
@@ -965,7 +983,7 @@ component EdgeHandles inherits Rectangle {
         x: root.width - root.t; y: 0; width: root.t; height: root.t;
         background: root.show ? Theme.accent : transparent;
         accessible-role: slider; accessible-label: "Resize " + root.name + " from the top right";
-        TouchArea { mouse-cursor: nesw-resize; moved => { if (self.pressed) {
+        TouchArea { pointer-event(e) => { if (e.kind == PointerEventKind.down) { root.begin(); } else if (e.kind == PointerEventKind.up) { root.end(); } } mouse-cursor: nesw-resize; moved => { if (self.pressed) {
             root.set(root.rx, root.ry + (self.mouse-y - self.pressed-y) / root.ph,
                      root.rw + (self.mouse-x - self.pressed-x) / root.pw, root.rh - (self.mouse-y - self.pressed-y) / root.ph); } } }
     }
@@ -973,7 +991,7 @@ component EdgeHandles inherits Rectangle {
         x: 0; y: root.height - root.t; width: root.t; height: root.t;
         background: root.show ? Theme.accent : transparent;
         accessible-role: slider; accessible-label: "Resize " + root.name + " from the bottom left";
-        TouchArea { mouse-cursor: nesw-resize; moved => { if (self.pressed) {
+        TouchArea { pointer-event(e) => { if (e.kind == PointerEventKind.down) { root.begin(); } else if (e.kind == PointerEventKind.up) { root.end(); } } mouse-cursor: nesw-resize; moved => { if (self.pressed) {
             root.set(root.rx + (self.mouse-x - self.pressed-x) / root.pw, root.ry,
                      root.rw - (self.mouse-x - self.pressed-x) / root.pw, root.rh + (self.mouse-y - self.pressed-y) / root.ph); } } }
     }
@@ -981,7 +999,7 @@ component EdgeHandles inherits Rectangle {
         x: root.width - root.t; y: root.height - root.t; width: root.t; height: root.t;
         background: root.show ? Theme.accent : transparent;
         accessible-role: slider; accessible-label: "Resize " + root.name + " from the bottom right";
-        TouchArea { mouse-cursor: nwse-resize; moved => { if (self.pressed) {
+        TouchArea { pointer-event(e) => { if (e.kind == PointerEventKind.down) { root.begin(); } else if (e.kind == PointerEventKind.up) { root.end(); } } mouse-cursor: nwse-resize; moved => { if (self.pressed) {
             root.set(root.rx, root.ry, root.rw + (self.mouse-x - self.pressed-x) / root.pw, root.rh + (self.mouse-y - self.pressed-y) / root.ph); } } }
     }
 }
@@ -1001,7 +1019,11 @@ component Studio inherits Rectangle {
     in property <bool> can-copy;
     // Layout (compose.rs)
     in property <[LayerData]> layers;
-    in property <[SeamData]> seams;
+    in property <[TrackData]> tracks;
+    in property <[GuideData]> guides;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    in-out property <bool> safe-area;
     in property <float> canvas-aspect: 1.7778;
     in property <int> canvas;
     in property <int> selected-layer;
@@ -1053,8 +1075,15 @@ component Studio inherits Rectangle {
     callback crop-move(int, float, float);
     callback crop-resize(int, float);
     callback crop-draw(int, float, float, float, float);
-    callback seam-drag(int, float);
     callback layer-set(int, float, float, float, float);
+    callback reorder(int, int);
+    callback gesture-begin();
+    callback gesture-end();
+    callback undo();
+    callback redo();
+    callback track-nudge(int, float);
+    callback auto-sync(int);
+    callback export-preset(int);
     callback shape(float);
     callback layer-add(int);
     callback layer-duplicate();
@@ -1082,6 +1111,8 @@ component Studio inherits Rectangle {
                 spacing: 6px;
                 alignment: start;
                 Pill { text: "Back to streams"; icon: Icons.back; clicked => { root.back(); } }
+                IconButton { y: -1px; label: "Undo (Cmd/Ctrl+Z)"; icon: Icons.undo; enabled: root.can-undo; clicked => { root.undo(); } }
+                IconButton { y: -1px; label: "Redo (Cmd/Ctrl+Shift+Z)"; icon: Icons.redo; enabled: root.can-redo; clicked => { root.redo(); } }
                 Rectangle { width: 6px; }
                 if root.sources.length == 0: Text { text: root.hint; color: Theme.dim; vertical-alignment: center; overflow: elide; }
                 for s[i] in root.sources: Chip {
@@ -1128,14 +1159,24 @@ component Studio inherits Rectangle {
                     font-size: 12px;
                     overflow: elide;
                 }
-                if root.layers.length > 0: Text {
+                if root.layers.length > 0: HorizontalLayout {
                     x: player.ox;
-                    y: 8px;
+                    y: 4px;
                     width: player.ow;
-                    text: "Output — drag layers; edges and corners resize";
-                    color: #ffffffc0;
-                    font-size: 12px;
-                    overflow: elide;
+                    height: 22px;
+                    spacing: 6px;
+                    Text { horizontal-stretch: 1; text: "Output: drag layers, edges resize"; color: #ffffffc0; font-size: 12px; overflow: elide; vertical-alignment: center; }
+                    Rectangle {
+                        width: sa-text.preferred-width + 16px;
+                        border-radius: 11px;
+                        background: root.safe-area ? Theme.accent : #ffffff20;
+                        accessible-role: checkbox;
+                        accessible-checked: root.safe-area;
+                        accessible-label: "Show the safe area for Shorts and TikTok";
+                        accessible-action-default => { root.safe-area = !root.safe-area; }
+                        TouchArea { mouse-cursor: pointer; clicked => { root.safe-area = !root.safe-area; } }
+                        sa-text := Text { text: "Safe area"; color: white; font-size: 11px; font-weight: 600; }
+                    }
                 }
 
                 // ---- Stream: pick the area (draw a box, drag it, corner to resize).
@@ -1212,6 +1253,10 @@ component Studio inherits Rectangle {
                             }
                             crop-ta := TouchArea {
                                 mouse-cursor: move;
+                                pointer-event(e) => {
+                                    if (e.kind == PointerEventKind.down) { root.gesture-begin(); }
+                                    else if (e.kind == PointerEventKind.up) { root.gesture-end(); }
+                                }
                                 moved => {
                                     if (self.pressed) {
                                         root.crop-move(root.selected-layer, player.sel.cx + (self.mouse-x - self.pressed-x) / srcview.width, player.sel.cy + (self.mouse-y - self.pressed-y) / srcview.height);
@@ -1229,6 +1274,8 @@ component Studio inherits Rectangle {
                             show: true;
                             name: "picked area";
                             set(x, y, w, h) => { root.crop-draw(root.selected-layer, x, y, w, h); }
+                            begin => { root.gesture-begin(); }
+                            end => { root.gesture-end(); }
                         }
                     }
                     // The box being drawn.
@@ -1275,7 +1322,10 @@ component Studio inherits Rectangle {
                         if !l.has-frame: Text { text: l.label; color: Theme.dim; }
                         TouchArea {
                             mouse-cursor: move;
-                            pointer-event(e) => { if (e.kind == PointerEventKind.down) { root.layer-select(i); } }
+                            pointer-event(e) => {
+                                if (e.kind == PointerEventKind.down) { root.layer-select(i); root.gesture-begin(); }
+                                else if (e.kind == PointerEventKind.up) { root.gesture-end(); }
+                            }
                             moved => {
                                 if (self.pressed) {
                                     root.layer-move(i, l.dx + (self.mouse-x - self.pressed-x) / player.ow, l.dy + (self.mouse-y - self.pressed-y) / player.oh);
@@ -1296,42 +1346,31 @@ component Studio inherits Rectangle {
                             show: l.selected;
                             name: "layer " + l.label;
                             set(x, y, w, h) => { root.layer-set(i, x, y, w, h); }
+                            begin => { root.gesture-begin(); }
+                            end => { root.gesture-end(); }
                         }
                     }
-                    // Seams: drag where two layers meet to resize both.
-                    for sm[k] in root.seams: Rectangle {
-                        x: sm.horizontal ? sm.from * parent.width : sm.pos * parent.width - 7px;
-                        y: sm.horizontal ? sm.pos * parent.height - 7px : sm.from * parent.height;
-                        width: sm.horizontal ? sm.len * parent.width : 14px;
-                        height: sm.horizontal ? 14px : sm.len * parent.height;
-                        accessible-role: slider;
-                        accessible-label: "Split between layers";
-                        Rectangle {
-                            width: sm.horizontal ? min(parent.width, 60px) : 6px;
-                            height: sm.horizontal ? 6px : min(parent.height, 60px);
-                            border-radius: 3px;
-                            background: sta.has-hover || sta.pressed ? Theme.accent-text : #ffffffc0;
-                            drop-shadow-blur: 3px;
-                            drop-shadow-color: #000000a0;
-                        }
-                        sta := TouchArea {
-                            mouse-cursor: sm.horizontal ? MouseCursor.ns-resize : MouseCursor.ew-resize;
-                            moved => {
-                                if (self.pressed) {
-                                    if (sm.horizontal) {
-                                        root.seam-drag(k, sm.pos + (self.mouse-y - self.pressed-y) / player.oh);
-                                    } else {
-                                        root.seam-drag(k, sm.pos + (self.mouse-x - self.pressed-x) / player.ow);
-                                    }
-                                }
-                            }
-                        }
+
+                    // Snapping guides while dragging.
+                    for g in root.guides: Rectangle {
+                        x: g.vertical ? g.pos * parent.width - 1px : 0;
+                        y: g.vertical ? 0 : g.pos * parent.height - 1px;
+                        width: g.vertical ? 2px : parent.width;
+                        height: g.vertical ? parent.height : 2px;
+                        background: #ff4fd8;
+                    }
+                    // Where Shorts/TikTok/Reels put their buttons and captions.
+                    if root.safe-area: Rectangle {
+                        Rectangle { y: 0; height: parent.height * 0.10; background: #ff3b3b40; }
+                        Rectangle { y: parent.height * 0.78; height: parent.height * 0.22; background: #ff3b3b40; }
+                        Rectangle { x: parent.width * 0.85; y: parent.height * 0.10; width: parent.width * 0.15; height: parent.height * 0.68; background: #ff3b3b40; }
+                        Text { y: parent.height * 0.80; text: "covered by app buttons & captions"; color: #ffffffc0; font-size: 11px; }
                     }
                 }
             }
             // Timeline
             Rectangle {
-                height: 172px;
+                height: tl.height + 150px;
                 background: Theme.panel;
                 border-radius: 6px;
                 VerticalLayout {
@@ -1348,72 +1387,164 @@ component Studio inherits Rectangle {
                         Rectangle { horizontal-stretch: 1; }
                         Text { text: root.fmt-time(root.position) + " / " + root.fmt-time(root.duration); color: Theme.dim; font-size: 12px; }
                     }
-                    track := Rectangle {
-                        height: 40px;
-                        accessible-role: slider;
-                        accessible-label: "Timeline";
-                        accessible-value: root.fmt-time(root.position);
-                        border-radius: 4px;
-                        background: Theme.raised;
+                    // Tracks: one per buffer in the layout (main first). Drag a
+                    // track sideways to sync it; Auto-sync matches the sound.
+                    tl := Rectangle {
+                        property <length> label-w: 150px;
+                        property <length> row-h: 44px;
+                        property <length> lane-w: self.width - self.label-w;
                         property <float> d: max(root.duration, 0.001);
+                        height: max(1, root.tracks.length) * self.row-h + 18px;
+                        // Ruler
+                        for k in 13: Rectangle {
+                            property <float> step: tl.d > 240 ? 30 : tl.d > 90 ? 10 : 5;
+                            visible: k * self.step <= tl.d;
+                            x: tl.label-w + tl.lane-w * k * self.step / tl.d;
+                            y: 0;
+                            width: 1px;
+                            height: 18px;
+                            background: Theme.border;
+                            Text { x: 3px; y: 1px; text: floor(k * parent.step / 60) + ":" + (mod(k * parent.step, 60) < 10 ? "0" : "") + mod(k * parent.step, 60); color: Theme.dim; font-size: 10px; }
+                        }
+                        for t[k] in root.tracks: Rectangle {
+                            y: 18px + k * tl.row-h;
+                            height: tl.row-h - 4px;
+                            // Label column
+                            Rectangle {
+                                x: 0;
+                                width: tl.label-w - 8px;
+                                border-radius: 4px;
+                                background: Theme.raised;
+                                VerticalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 4px;
+                                    alignment: center;
+                                    spacing: 2px;
+                                    HorizontalLayout {
+                                        spacing: 4px;
+                                        if t.audio: Path { width: 12px; height: 12px; y: 2px; commands: Icons.volume; viewbox-width: 24; viewbox-height: 24; fill: Theme.accent-text; }
+                                        Text { text: t.label; color: Theme.text; font-size: 12px; font-weight: 600; overflow: elide; horizontal-stretch: 1; }
+                                    }
+                                    if t.main: Text { text: "main · the clock"; color: Theme.dim; font-size: 10px; }
+                                    if !t.main: HorizontalLayout {
+                                        spacing: 4px;
+                                        Text { text: (t.nudge >= 0 ? "+" : "") + round(t.nudge * 100) / 100 + " s"; color: Theme.accent-text; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                                        Rectangle {
+                                            width: as-text.preferred-width + 12px;
+                                            height: 18px;
+                                            border-radius: 9px;
+                                            background: ast.has-hover ? Theme.accent-hover : Theme.accent;
+                                            accessible-role: button;
+                                            accessible-label: "Auto-sync " + t.label + " by sound";
+                                            accessible-action-default => { root.auto-sync(k); }
+                                            ast := TouchArea { mouse-cursor: pointer; clicked => { root.auto-sync(k); } }
+                                            as-text := Text { text: "Auto-sync"; color: white; font-size: 10px; font-weight: 700; }
+                                        }
+                                    }
+                                }
+                            }
+                            // Lane
+                            lane := Rectangle {
+                                x: tl.label-w;
+                                width: tl.lane-w;
+                                clip: true;
+                                background: #00000040;
+                                border-radius: 4px;
+                                // The buffer, placed by its sync.
+                                Rectangle {
+                                    x: tl.lane-w * t.start / tl.d;
+                                    width: tl.lane-w * t.len / tl.d;
+                                    border-radius: 4px;
+                                    clip: true;
+                                    background: Theme.raised;
+                                    border-width: t.main ? 0px : 1px;
+                                    border-color: Theme.accent.with-alpha(0.6);
+                                    if t.has-strip: Image { width: parent.width; height: parent.height; source: t.strip; image-fit: fill; opacity: 0.55; }
+                                    if t.has-wave: Image { y: parent.height * 0.2; width: parent.width; height: parent.height * 0.8; source: t.wave; image-fit: fill; }
+                                    if !t.has-strip && !t.has-wave: Text { text: "analysing…"; color: Theme.dim; font-size: 10px; }
+                                }
+                                // Main track: click/drag to seek. Others: drag sideways to sync.
+                                property <float> start-nudge;
+                                TouchArea {
+                                    mouse-cursor: t.main ? MouseCursor.pointer : MouseCursor.ew-resize;
+                                    pointer-event(e) => {
+                                        if (e.kind == PointerEventKind.down) {
+                                            if (t.main) { root.seek(clamp(self.mouse-x / lane.width, 0, 1) * tl.d); }
+                                            else { lane.start-nudge = t.nudge; root.gesture-begin(); }
+                                        } else if (e.kind == PointerEventKind.up && !t.main) { root.gesture-end(); }
+                                    }
+                                    moved => {
+                                        if (self.pressed) {
+                                            if (t.main) { root.seek(clamp(self.mouse-x / lane.width, 0, 1) * tl.d); }
+                                            else { root.track-nudge(k, lane.start-nudge - (self.mouse-x - self.pressed-x) / lane.width * tl.d); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         // Outside the range every layer covers: dark.
                         if root.multi-layer && root.cover-start > 0: Rectangle {
-                            x: 0;
-                            width: parent.width * root.cover-start / parent.d;
+                            x: tl.label-w;
+                            y: 18px;
+                            width: tl.lane-w * root.cover-start / tl.d;
+                            height: parent.height - 18px;
                             background: #00000099;
                         }
                         if root.multi-layer && root.cover-end < root.duration: Rectangle {
-                            x: parent.width * root.cover-end / parent.d;
-                            width: parent.width - self.x;
+                            x: tl.label-w + tl.lane-w * root.cover-end / tl.d;
+                            y: 18px;
+                            width: tl.lane-w - tl.lane-w * root.cover-end / tl.d;
+                            height: parent.height - 18px;
                             background: #00000099;
                         }
-                        // In/out selection
+                        // In/out selection across all tracks.
                         if root.out-point > root.in-point: Rectangle {
-                            x: parent.width * root.in-point / parent.d;
-                            width: parent.width * (root.out-point - root.in-point) / parent.d;
-                            background: Theme.accent.with-alpha(0.35);
-                        }
-                        tta := TouchArea {
-                            mouse-cursor: pointer;
-                            pointer-event(e) => {
-                                if (e.kind == PointerEventKind.down) { root.seek(clamp(self.mouse-x / parent.width, 0, 1) * parent.d); }
-                            }
-                            moved => { if (self.pressed) { root.seek(clamp(self.mouse-x / parent.width, 0, 1) * parent.d); } }
+                            x: tl.label-w + tl.lane-w * root.in-point / tl.d;
+                            y: 18px;
+                            width: tl.lane-w * (root.out-point - root.in-point) / tl.d;
+                            height: parent.height - 18px;
+                            background: Theme.accent.with-alpha(0.18);
+                            border-width: 1px;
+                            border-color: Theme.accent.with-alpha(0.5);
                         }
                         // In handle
                         Rectangle {
-                            x: parent.width * root.in-point / parent.d - 5px;
-                            width: 10px;
+                            x: tl.label-w + tl.lane-w * root.in-point / tl.d - 6px;
+                            y: 18px;
+                            width: 12px;
+                            height: parent.height - 18px;
                             visible: root.in-point >= 0;
                             accessible-role: slider;
                             accessible-label: "In point";
                             accessible-value: root.fmt-time(root.in-point);
-                            Rectangle { x: 3px; width: 4px; background: Theme.accent; border-radius: 2px; }
-                            ita := TouchArea {
+                            Rectangle { x: 4px; width: 4px; background: Theme.accent; border-radius: 2px; }
+                            TouchArea {
                                 mouse-cursor: ew-resize;
-                                moved => { if (self.pressed) { root.set-in-at(clamp((parent.x + self.mouse-x) / track.width, 0, 1) * track.d); } }
+                                moved => { if (self.pressed) { root.set-in-at(clamp((parent.x - tl.label-w + self.mouse-x) / tl.lane-w, 0, 1) * tl.d); } }
                             }
                         }
                         // Out handle
                         Rectangle {
-                            x: parent.width * root.out-point / parent.d - 5px;
-                            width: 10px;
+                            x: tl.label-w + tl.lane-w * root.out-point / tl.d - 6px;
+                            y: 18px;
+                            width: 12px;
+                            height: parent.height - 18px;
                             visible: root.out-point >= 0;
                             accessible-role: slider;
                             accessible-label: "Out point";
                             accessible-value: root.fmt-time(root.out-point);
-                            Rectangle { x: 3px; width: 4px; background: Theme.accent; border-radius: 2px; }
-                            ota := TouchArea {
+                            Rectangle { x: 4px; width: 4px; background: Theme.accent; border-radius: 2px; }
+                            TouchArea {
                                 mouse-cursor: ew-resize;
-                                moved => { if (self.pressed) { root.set-out-at(clamp((parent.x + self.mouse-x) / track.width, 0, 1) * track.d); } }
+                                moved => { if (self.pressed) { root.set-out-at(clamp((parent.x - tl.label-w + self.mouse-x) / tl.lane-w, 0, 1) * tl.d); } }
                             }
                         }
                         // Playhead
                         Rectangle {
-                            x: parent.width * root.position / parent.d - 1px;
+                            x: tl.label-w + tl.lane-w * root.position / tl.d - 1px;
+                            y: 14px;
                             width: 2px;
-                            y: -4px;
-                            height: parent.height + 8px;
+                            height: parent.height - 14px;
                             background: white;
                         }
                     }
@@ -1479,6 +1610,13 @@ component Studio inherits Rectangle {
                 padding-right: 20px;
                 spacing: 7px;
                 Text { text: "Export clip"; color: Theme.text; font-size: 16px; font-weight: 700; }
+                HorizontalLayout {
+                    spacing: 4px;
+                    Pill { text: "Shorts · TikTok"; font-size: 11px; clicked => { root.export-preset(0); } }
+                    Pill { text: "YouTube"; font-size: 11px; clicked => { root.export-preset(1); } }
+                    Pill { text: "Square"; font-size: 11px; clicked => { root.export-preset(2); } }
+                    Pill { text: "GIF"; font-size: 11px; clicked => { root.export-preset(3); } }
+                }
                 Text { text: "Format"; color: Theme.dim; font-size: 12px; font-weight: 600; }
                 Segmented { options: ["MP4", "WebM", "GIF", "Audio"]; selected <=> root.fmt; changed-to => { root.options-changed(); } }
                 Text { text: "Layout"; color: Theme.dim; font-size: 12px; font-weight: 600; }
@@ -1494,22 +1632,74 @@ component Studio inherits Rectangle {
                     Pill { text: "Stacked"; font-size: 11px; clicked => { root.preset(2); } }
                     Pill { text: "Picture in picture"; font-size: 11px; clicked => { root.preset(3); } }
                 }
-                Text { text: "Layers (top last) · speaker = audio"; color: Theme.dim; font-size: 12px; font-weight: 600; }
-                for l[i] in root.layers: Rectangle {
-                    height: 28px;
-                    border-radius: 6px;
-                    background: l.selected ? Theme.accent.with-alpha(0.25) : (lra.has-hover ? Theme.hover : Theme.bg);
-                    accessible-role: button;
-                    accessible-label: "Select layer " + l.label;
-                    accessible-action-default => { root.layer-select(i); }
-                    lra := TouchArea { mouse-cursor: pointer; clicked => { root.layer-select(i); } }
-                    HorizontalLayout {
-                        padding-left: 8px;
-                        spacing: 2px;
-                        Text { horizontal-stretch: 1; text: l.label; color: Theme.text; font-size: 12px; font-weight: 600; vertical-alignment: center; overflow: elide; }
-                        IconButton { y: 2px; size: 24px; label: l.audio ? "Audio from this layer" : "Use this layer's audio"; icon: l.audio ? Icons.volume : Icons.muted; tint: l.audio ? Theme.accent-text : Theme.dim; clicked => { root.layer-audio(i); } }
-                        IconButton { y: 2px; size: 24px; label: "Bring to front"; icon: Icons.expand; tint: Theme.dim; clicked => { root.layer-raise(i); } }
-                        IconButton { y: 2px; size: 24px; label: "Remove layer"; icon: Icons.close; tint: Theme.dim; enabled: root.layers.length > 1; clicked => { root.layer-remove(i); } }
+                Text { text: "Layers · front on top · drag ≡ to reorder"; color: Theme.dim; font-size: 12px; font-weight: 600; }
+                layer-list := Rectangle {
+                    property <length> row-h: 40px;
+                    height: root.layers.length * self.row-h;
+                    for l[i] in root.layers: lrow := Rectangle {
+                        // Front layer (last) at the top of the list.
+                        property <int> slot: root.layers.length - 1 - i;
+                        property <length> drag-dy;
+                        property <bool> dragging;
+                        x: 0;
+                        y: self.slot * layer-list.row-h + self.drag-dy;
+                        width: parent.width;
+                        height: layer-list.row-h - 4px;
+                        border-radius: 6px;
+                        background: self.dragging ? Theme.hover : l.selected ? Theme.accent.with-alpha(0.25) : (lra.has-hover ? Theme.hover : Theme.bg);
+                        border-width: l.selected ? 1px : 0px;
+                        border-color: Theme.accent;
+                        accessible-role: button;
+                        accessible-label: "Select layer " + l.label;
+                        accessible-action-default => { root.layer-select(i); }
+                        lra := TouchArea { mouse-cursor: pointer; clicked => { root.layer-select(i); } }
+                        HorizontalLayout {
+                            padding-left: 2px;
+                            spacing: 4px;
+                            // Drag handle
+                            Rectangle {
+                                width: 20px;
+                                accessible-role: slider;
+                                accessible-label: "Drag to reorder " + l.label;
+                                Text { text: "≡"; color: Theme.dim; font-size: 16px; }
+                                TouchArea {
+                                    mouse-cursor: grab;
+                                    pointer-event(e) => {
+                                        if (e.kind == PointerEventKind.down) { lrow.dragging = true; lrow.drag-dy = 0; }
+                                        else if (e.kind == PointerEventKind.up) {
+                                            lrow.dragging = false;
+                                            root.reorder(i, clamp(root.layers.length - 1 - round(lrow.y / layer-list.row-h), 0, root.layers.length - 1));
+                                            lrow.drag-dy = 0;
+                                        }
+                                    }
+                                    moved => { if (self.pressed) { lrow.drag-dy += self.mouse-y - self.pressed-y; } }
+                                }
+                            }
+                            // Thumbnail of what the layer shows.
+                            Rectangle {
+                                width: 48px;
+                                y: 4px;
+                                height: 28px;
+                                clip: true;
+                                border-radius: 3px;
+                                background: #000000;
+                                if l.has-frame: Image {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    source: l.frame;
+                                    source-clip-x: l.cx * l.iw;
+                                    source-clip-y: l.cy * l.ih;
+                                    source-clip-width: max(1, l.cw * l.iw);
+                                    source-clip-height: max(1, l.ch * l.ih);
+                                    image-fit: cover;
+                                }
+                            }
+                            Text { horizontal-stretch: 1; text: l.label; color: Theme.text; font-size: 12px; font-weight: 600; vertical-alignment: center; overflow: elide; }
+                            IconButton { y: 6px; size: 24px; label: l.audio ? "Audio from this layer" : "Use this layer's audio"; icon: l.audio ? Icons.volume : Icons.muted; tint: l.audio ? Theme.accent-text : Theme.dim; clicked => { root.layer-audio(i); } }
+                            IconButton { y: 6px; size: 24px; label: "Move forward"; icon: Icons.up; tint: Theme.dim; enabled: i < root.layers.length - 1; clicked => { root.reorder(i, i + 1); } }
+                            IconButton { y: 6px; size: 24px; label: "Move backward"; icon: Icons.down; tint: Theme.dim; enabled: i > 0; clicked => { root.reorder(i, i - 1); } }
+                            IconButton { y: 6px; size: 24px; label: "Remove layer"; icon: Icons.close; tint: Theme.dim; enabled: root.layers.length > 1; clicked => { root.layer-remove(i); } }
+                        }
                     }
                 }
                 if root.layers.length > 0: HorizontalLayout {
@@ -1533,16 +1723,13 @@ component Studio inherits Rectangle {
                     font-size: 11px;
                     wrap: word-wrap;
                 }
-                if root.can-nudge: HorizontalLayout {
-                    spacing: 4px;
-                    Text { text: "Sync"; color: Theme.dim; font-size: 12px; font-weight: 600; vertical-alignment: center; }
-                    Pill { text: "−1s"; font-size: 11px; clicked => { root.nudge(-1); } }
-                    Pill { text: "−0.1"; font-size: 11px; clicked => { root.nudge(-0.1); } }
-                    Pill { text: "+0.1"; font-size: 11px; clicked => { root.nudge(0.1); } }
-                    Pill { text: "+1s"; font-size: 11px; clicked => { root.nudge(1); } }
-                    Pill { text: "Reset"; font-size: 11px; clicked => { root.nudge(0); } }
+
+                if root.tracks.length > 1: Text {
+                    text: "Sync: drag a track in the timeline sideways, or press Auto-sync to match by sound.";
+                    color: Theme.dim;
+                    font-size: 11px;
+                    wrap: word-wrap;
                 }
-                if root.nudge-text != "": Text { text: root.nudge-text; color: Theme.dim; font-size: 11px; }
                 Text { text: "Cut"; color: Theme.dim; font-size: 12px; font-weight: 600; }
                 Segmented {
                     options: ["Fast (keyframes)", "Precise"];
@@ -1676,7 +1863,10 @@ export component AppWindow inherits Window {
     in property <bool> studio-multi-layer;
     // Layout editor
     in property <[LayerData]> comp-layers;
-    in property <[SeamData]> comp-seams;
+    in property <[TrackData]> comp-tracks;
+    in property <[GuideData]> comp-guides;
+    in property <bool> comp-can-undo;
+    in property <bool> comp-can-redo;
     in property <[string]> comp-addable;
     in property <float> comp-aspect: 1.7778;
     in property <int> comp-canvas;
@@ -1758,7 +1948,14 @@ export component AppWindow inherits Window {
     callback comp-crop-move(int, float, float);
     callback comp-crop-resize(int, float);
     callback comp-crop-draw(int, float, float, float, float);
-    callback comp-seam-drag(int, float);
+    callback comp-reorder(int, int);
+    callback comp-gesture-begin();
+    callback comp-gesture-end();
+    callback comp-undo();
+    callback comp-redo();
+    callback comp-track-nudge(int, float);
+    callback comp-auto-sync(int);
+    callback comp-export-preset(int);
     callback comp-set-dest(int, float, float, float, float);
     callback comp-shape(float);
     callback comp-add(int);
@@ -1794,6 +1991,10 @@ export component AppWindow inherits Window {
                 if (e.text == "1") { root.show(0); return accept; }
                 if (e.text == "2") { root.show(1); return accept; }
                 if (e.text == "3") { root.show(2); return accept; }
+                if (root.view == 2 && (e.text == "z" || e.text == "Z")) {
+                    if (e.modifiers.shift) { root.comp-redo(); } else { root.comp-undo(); }
+                    return accept;
+                }
                 return reject;
             }
             if (e.text == Key.Escape) {
@@ -2012,8 +2213,18 @@ export component AppWindow inherits Window {
                         out-point: root.studio-out;
                         looping: root.studio-looping;
                         layers: root.comp-layers;
-                        seams: root.comp-seams;
-                        seam-drag(k, p) => { root.comp-seam-drag(k, p); }
+                        tracks: root.comp-tracks;
+                        guides: root.comp-guides;
+                        can-undo: root.comp-can-undo;
+                        can-redo: root.comp-can-redo;
+                        reorder(f, t) => { root.comp-reorder(f, t); }
+                        gesture-begin => { root.comp-gesture-begin(); }
+                        gesture-end => { root.comp-gesture-end(); }
+                        undo => { root.comp-undo(); }
+                        redo => { root.comp-redo(); }
+                        track-nudge(k, v) => { root.comp-track-nudge(k, v); }
+                        auto-sync(k) => { root.comp-auto-sync(k); }
+                        export-preset(k) => { root.comp-export-preset(k); }
                         layer-set(i, x, y, w, h) => { root.comp-set-dest(i, x, y, w, h); }
                         shape(r) => { root.comp-shape(r); }
                         canvas-aspect: root.comp-aspect;
