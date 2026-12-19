@@ -9,7 +9,7 @@
 //! map, which accounts for skipped ad breaks) plus a per-buffer nudge.
 
 use crate::clip::{self, Rect};
-use crate::{App, AppWindow, LayerData, frame_sink, mpv};
+use crate::{App, AppWindow, LayerData, SeamData, frame_sink, mpv};
 use slint::{Image, Model, ModelRc, SharedString, VecModel};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -37,6 +37,9 @@ pub struct Comp {
     /// Newest frame per source, with its pixel size.
     frames: RefCell<HashMap<u64, (Image, u32, u32)>>,
     model: Rc<VecModel<LayerData>>,
+    seams: Rc<VecModel<SeamData>>,
+    /// Seams shown: (layer above/left, layer below/right, horizontal line?).
+    seam_pairs: RefCell<Vec<(usize, usize, bool)>>,
     add_model: Rc<VecModel<SharedString>>,
     /// Sources offered by "+ layer": (source id) in the order shown.
     addable: RefCell<Vec<u64>>,
@@ -46,6 +49,8 @@ impl Comp {
     pub fn new(ui: &AppWindow) -> Self {
         let model = Rc::new(VecModel::default());
         let add_model = Rc::new(VecModel::default());
+        let seams = Rc::new(VecModel::default());
+        ui.set_comp_seams(ModelRc::from(seams.clone()));
         ui.set_comp_layers(ModelRc::from(model.clone()));
         ui.set_comp_addable(ModelRc::from(add_model.clone()));
         Self {
@@ -57,6 +62,8 @@ impl Comp {
             aux: RefCell::new(HashMap::new()),
             frames: RefCell::new(HashMap::new()),
             model,
+            seams,
+            seam_pairs: RefCell::new(Vec::new()),
             add_model,
             addable: RefCell::new(Vec::new()),
         }
@@ -79,6 +86,15 @@ pub fn fit_crop(aspect_px: f32, src_aspect: f32, cx: f32, cy: f32, max_frac: f32
     let x = (cx - w / 2.0).clamp(0.0, 1.0 - w);
     let y = (cy - h / 2.0).clamp(0.0, 1.0 - h);
     Rect { x, y, w, h }
+}
+
+/// Two regions share an edge (with some overlap along it).
+fn touches(a: Rect, b: Rect) -> bool {
+    const E: f32 = 0.012;
+    let ov_x = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
+    let ov_y = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
+    (((a.y + a.h) - b.y).abs() < E || ((b.y + b.h) - a.y).abs() < E) && ov_x > 0.05
+        || (((a.x + a.w) - b.x).abs() < E || ((b.x + b.w) - a.x).abs() < E) && ov_y > 0.05
 }
 
 fn clamp_rect(mut r: Rect) -> Rect {
@@ -323,6 +339,7 @@ impl App {
         } else {
             self.comp.model.set_vec(rows);
         }
+        self.comp_seams();
         ui.set_comp_canvas(self.comp.canvas.get() as i32);
         ui.set_comp_aspect(self.comp.canvas_aspect());
         ui.set_comp_selected(sel.min(n.saturating_sub(1)) as i32);
@@ -349,6 +366,102 @@ impl App {
             self.studio_clamp_range(c0, c1);
         }
         self.studio_options_changed();
+    }
+
+    /// Edges where two layers meet (one's bottom is the other's top, or one's
+    /// right the other's left): dragging such an edge resizes both.
+    fn comp_seams(&self) {
+        let layers = self.comp.layers.borrow();
+        let mut pairs = Vec::new();
+        let mut rows = Vec::new();
+        const E: f32 = 0.012;
+        for (i, a) in layers.iter().enumerate() {
+            for (j, b) in layers.iter().enumerate() {
+                if i == j {
+                    continue;
+                }
+                let (ad, bd) = (a.dest, b.dest);
+                // a above b.
+                let ov_x = (ad.x + ad.w).min(bd.x + bd.w) - ad.x.max(bd.x);
+                if ((ad.y + ad.h) - bd.y).abs() < E && ov_x > 0.05 {
+                    let x0 = ad.x.max(bd.x);
+                    pairs.push((i, j, true));
+                    rows.push(SeamData { horizontal: true, pos: bd.y, from: x0, len: ov_x });
+                }
+                // a left of b.
+                let ov_y = (ad.y + ad.h).min(bd.y + bd.h) - ad.y.max(bd.y);
+                if ((ad.x + ad.w) - bd.x).abs() < E && ov_y > 0.05 {
+                    let y0 = ad.y.max(bd.y);
+                    pairs.push((i, j, false));
+                    rows.push(SeamData { horizontal: false, pos: bd.x, from: y0, len: ov_y });
+                }
+            }
+        }
+        drop(layers);
+        *self.comp.seam_pairs.borrow_mut() = pairs;
+        if self.comp.seams.row_count() == rows.len() {
+            for (k, r) in rows.into_iter().enumerate() {
+                self.comp.seams.set_row_data(k, r);
+            }
+        } else {
+            self.comp.seams.set_vec(rows);
+        }
+    }
+
+    /// Moves a seam: the layer before it ends there, the one after starts there.
+    pub fn comp_seam_drag(&self, k: usize, pos: f32) {
+        let Some((i, j, horizontal)) = self.comp.seam_pairs.borrow().get(k).copied() else { return };
+        if std::env::var_os("STREAMBOX_DEBUG").is_some() {
+            eprintln!("seam {k}: layers {i}/{j} horizontal={horizontal} -> {pos:.3}");
+        }
+        {
+            let mut layers = self.comp.layers.borrow_mut();
+            let (a, b) = (layers[i].dest, layers[j].dest);
+            const MIN: f32 = 0.06;
+            if horizontal {
+                let p = pos.clamp(a.y + MIN, b.y + b.h - MIN);
+                layers[i].dest.h = p - a.y;
+                layers[j].dest.h = b.y + b.h - p;
+                layers[j].dest.y = p;
+            } else {
+                let p = pos.clamp(a.x + MIN, b.x + b.w - MIN);
+                layers[i].dest.w = p - a.x;
+                layers[j].dest.w = b.x + b.w - p;
+                layers[j].dest.x = p;
+            }
+            for idx in [i, j] {
+                let mut l = layers[idx];
+                self.comp_refit(&mut l);
+                layers[idx] = l;
+            }
+        }
+        self.comp_areas();
+        self.comp_sync();
+    }
+
+    /// Gives the selected layer a shape (pixel aspect), keeping its center.
+    pub fn comp_shape(&self, aspect: f32) {
+        let i = self.comp.selected.get();
+        let ca = self.comp.canvas_aspect();
+        {
+            let mut layers = self.comp.layers.borrow_mut();
+            let Some(l) = layers.get_mut(i) else { return };
+            let (cx, cy) = (l.dest.x + l.dest.w / 2.0, l.dest.y + l.dest.h / 2.0);
+            let mut w = l.dest.w;
+            let mut h = w * ca / aspect;
+            if h > 1.0 {
+                h = 1.0;
+                w = h * aspect / ca;
+            }
+            if w > 1.0 {
+                w = 1.0;
+                h = w * ca / aspect;
+            }
+            l.dest = clamp_rect(Rect { x: cx - w / 2.0, y: cy - h / 2.0, w, h });
+            self.comp_refit(l);
+        }
+        self.comp_areas();
+        self.comp_sync();
     }
 
     /// The part of the main buffer every layer has (in/out must stay inside).
@@ -443,6 +556,29 @@ impl App {
         self.comp_sync();
     }
 
+    /// Sets a layer's region from an edge or corner drag; its picked area follows the new shape.
+    pub fn comp_set_dest(&self, i: usize, x: f32, y: f32, w: f32, h: f32) {
+        const MIN: f32 = 0.05;
+        if std::env::var_os("STREAMBOX_DEBUG").is_some() {
+            eprintln!("layer {i} edges -> {x:.3},{y:.3} {w:.3}x{h:.3}");
+        }
+        if let Some(l) = self.comp.layers.borrow_mut().get_mut(i) {
+            let old = l.dest;
+            // Keep the opposite edge in place when a size hits its minimum.
+            let (x, w) = if w < MIN { (if (x - old.x).abs() > 1e-6 { old.x + old.w - MIN } else { x }, MIN) } else { (x, w) };
+            let (y, h) = if h < MIN { (if (y - old.y).abs() > 1e-6 { old.y + old.h - MIN } else { y }, MIN) } else { (y, h) };
+            let x0 = x.max(0.0);
+            let y0 = y.max(0.0);
+            let x1 = (x + w).min(1.0);
+            let y1 = (y + h).min(1.0);
+            l.dest = Rect { x: x0, y: y0, w: (x1 - x0).max(MIN), h: (y1 - y0).max(MIN) };
+            self.comp_refit(l);
+        }
+        self.comp.selected.set(i);
+        self.comp_areas();
+        self.comp_sync();
+    }
+
     /// Resizes a layer's region; its crop follows the new shape.
     pub fn comp_resize(&self, i: usize, w: f32, h: f32) {
         if let Some(l) = self.comp.layers.borrow_mut().get_mut(i) {
@@ -494,13 +630,22 @@ impl App {
             return;
         }
         let ca = self.comp.canvas_aspect();
+        // A layer that touches another (a stack, side by side) or fills the
+        // output keeps its shape, so the layout stays gap-free.
+        let anchored = {
+            let layers = self.comp.layers.borrow();
+            match layers.get(i) {
+                Some(l) => l.dest == Rect::FULL || layers.iter().enumerate().any(|(j, o)| j != i && touches(l.dest, o.dest)),
+                None => return,
+            }
+        };
         let mut layers = self.comp.layers.borrow_mut();
         let Some(l) = layers.get_mut(i) else { return };
         let src = self.comp_src_aspect(l.source);
         let drawn = clamp_rect(Rect { x, y, w, h });
-        if l.dest == Rect::FULL {
-            // Smallest output-shaped area that holds the drawn box.
-            let ratio = ca / src; // normalized w/h of an output-shaped crop
+        if anchored {
+            // Smallest region-shaped area that holds the drawn box.
+            let ratio = self.comp_dest_aspect(l) / src; // normalized w/h of a region-shaped crop
             let (mut cw, mut ch) = (drawn.w, drawn.w / ratio);
             if ch < drawn.h {
                 ch = drawn.h;

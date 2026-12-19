@@ -108,6 +108,15 @@ export struct LayerData {
     audio: bool,
 }
 
+// Where two layers meet in the output: a line at `pos` (fraction of height
+// for horizontal seams, of width for vertical), from `from` over `len`.
+export struct SeamData {
+    horizontal: bool,
+    pos: float,
+    from: float,
+    len: float,
+}
+
 export struct SourceData {
     label: string,
     active: bool,
@@ -909,6 +918,74 @@ component MultiView inherits Rectangle {
 
 // ------------------------------------------------------------------ clip studio
 
+// Grab zones on all four edges and corners of a box (fractions rx..rh of a
+// parent pw×ph px). Dragging reports the new box.
+component EdgeHandles inherits Rectangle {
+    in property <float> rx;
+    in property <float> ry;
+    in property <float> rw;
+    in property <float> rh;
+    in property <length> pw;
+    in property <length> ph;
+    in property <bool> show;
+    in property <string> name;
+    callback set(float, float, float, float);
+    property <length> t: 10px;
+    // Edges
+    Rectangle {
+        x: 0; y: root.t; width: root.t; height: root.height - 2 * root.t;
+        accessible-role: slider; accessible-label: "Resize " + root.name + " from the left";
+        TouchArea { mouse-cursor: ew-resize; moved => { if (self.pressed) { root.set(root.rx + (self.mouse-x - self.pressed-x) / root.pw, root.ry, root.rw - (self.mouse-x - self.pressed-x) / root.pw, root.rh); } } }
+    }
+    Rectangle {
+        x: root.width - root.t; y: root.t; width: root.t; height: root.height - 2 * root.t;
+        accessible-role: slider; accessible-label: "Resize " + root.name + " from the right";
+        TouchArea { mouse-cursor: ew-resize; moved => { if (self.pressed) { root.set(root.rx, root.ry, root.rw + (self.mouse-x - self.pressed-x) / root.pw, root.rh); } } }
+    }
+    Rectangle {
+        x: root.t; y: 0; width: root.width - 2 * root.t; height: root.t;
+        accessible-role: slider; accessible-label: "Resize " + root.name + " from the top";
+        TouchArea { mouse-cursor: ns-resize; moved => { if (self.pressed) { root.set(root.rx, root.ry + (self.mouse-y - self.pressed-y) / root.ph, root.rw, root.rh - (self.mouse-y - self.pressed-y) / root.ph); } } }
+    }
+    Rectangle {
+        x: root.t; y: root.height - root.t; width: root.width - 2 * root.t; height: root.t;
+        accessible-role: slider; accessible-label: "Resize " + root.name + " from the bottom";
+        TouchArea { mouse-cursor: ns-resize; moved => { if (self.pressed) { root.set(root.rx, root.ry, root.rw, root.rh + (self.mouse-y - self.pressed-y) / root.ph); } } }
+    }
+    // Corners
+    Rectangle {
+        x: 0; y: 0; width: root.t; height: root.t;
+        background: root.show ? Theme.accent : transparent;
+        accessible-role: slider; accessible-label: "Resize " + root.name + " from the top left";
+        TouchArea { mouse-cursor: nwse-resize; moved => { if (self.pressed) {
+            root.set(root.rx + (self.mouse-x - self.pressed-x) / root.pw, root.ry + (self.mouse-y - self.pressed-y) / root.ph,
+                     root.rw - (self.mouse-x - self.pressed-x) / root.pw, root.rh - (self.mouse-y - self.pressed-y) / root.ph); } } }
+    }
+    Rectangle {
+        x: root.width - root.t; y: 0; width: root.t; height: root.t;
+        background: root.show ? Theme.accent : transparent;
+        accessible-role: slider; accessible-label: "Resize " + root.name + " from the top right";
+        TouchArea { mouse-cursor: nesw-resize; moved => { if (self.pressed) {
+            root.set(root.rx, root.ry + (self.mouse-y - self.pressed-y) / root.ph,
+                     root.rw + (self.mouse-x - self.pressed-x) / root.pw, root.rh - (self.mouse-y - self.pressed-y) / root.ph); } } }
+    }
+    Rectangle {
+        x: 0; y: root.height - root.t; width: root.t; height: root.t;
+        background: root.show ? Theme.accent : transparent;
+        accessible-role: slider; accessible-label: "Resize " + root.name + " from the bottom left";
+        TouchArea { mouse-cursor: nesw-resize; moved => { if (self.pressed) {
+            root.set(root.rx + (self.mouse-x - self.pressed-x) / root.pw, root.ry,
+                     root.rw - (self.mouse-x - self.pressed-x) / root.pw, root.rh + (self.mouse-y - self.pressed-y) / root.ph); } } }
+    }
+    Rectangle {
+        x: root.width - root.t; y: root.height - root.t; width: root.t; height: root.t;
+        background: root.show ? Theme.accent : transparent;
+        accessible-role: slider; accessible-label: "Resize " + root.name + " from the bottom right";
+        TouchArea { mouse-cursor: nwse-resize; moved => { if (self.pressed) {
+            root.set(root.rx, root.ry, root.rw + (self.mouse-x - self.pressed-x) / root.pw, root.rh + (self.mouse-y - self.pressed-y) / root.ph); } } }
+    }
+}
+
 component Studio inherits Rectangle {
     in property <[SourceData]> sources;
     in property <string> title;
@@ -924,6 +1001,7 @@ component Studio inherits Rectangle {
     in property <bool> can-copy;
     // Layout (compose.rs)
     in property <[LayerData]> layers;
+    in property <[SeamData]> seams;
     in property <float> canvas-aspect: 1.7778;
     in property <int> canvas;
     in property <int> selected-layer;
@@ -975,6 +1053,9 @@ component Studio inherits Rectangle {
     callback crop-move(int, float, float);
     callback crop-resize(int, float);
     callback crop-draw(int, float, float, float, float);
+    callback seam-drag(int, float);
+    callback layer-set(int, float, float, float, float);
+    callback shape(float);
     callback layer-add(int);
     callback layer-duplicate();
     callback layer-remove(int);
@@ -1042,7 +1123,7 @@ component Studio inherits Rectangle {
                     x: player.gap;
                     y: 8px;
                     width: player.sbox-w;
-                    text: "Stream · " + player.sel.label + " — draw a box around what this layer shows (grip moves it)";
+                    text: "Stream · " + player.sel.label + " — draw a box around what this layer shows; edges resize, grip moves";
                     color: #ffffffc0;
                     font-size: 12px;
                     overflow: elide;
@@ -1051,7 +1132,7 @@ component Studio inherits Rectangle {
                     x: player.ox;
                     y: 8px;
                     width: player.ow;
-                    text: "Output — drag layers, corner to resize";
+                    text: "Output — drag layers; edges and corners resize";
                     color: #ffffffc0;
                     font-size: 12px;
                     overflow: elide;
@@ -1112,10 +1193,10 @@ component Studio inherits Rectangle {
                         border-color: Theme.accent-text;
                         accessible-role: slider;
                         accessible-label: "Picked area of " + player.sel.label;
-                        // Move grip (top left); inside the box you can draw a new one.
+                        // Move grip (top left, inside the edges); inside the box you can draw a new one.
                         Rectangle {
-                            x: 0;
-                            y: 0;
+                            x: 12px;
+                            y: 12px;
                             width: 22px;
                             height: 22px;
                             background: Theme.accent;
@@ -1138,22 +1219,16 @@ component Studio inherits Rectangle {
                                 }
                             }
                         }
-                        Rectangle {
-                            x: parent.width - 18px;
-                            y: parent.height - 18px;
-                            width: 18px;
-                            height: 18px;
-                            background: Theme.accent;
-                            accessible-role: slider;
-                            accessible-label: "Resize picked area";
-                            TouchArea {
-                                mouse-cursor: nwse-resize;
-                                moved => {
-                                    if (self.pressed) {
-                                        root.crop-resize(root.selected-layer, player.sel.cw + (self.mouse-x - self.pressed-x) / srcview.width);
-                                    }
-                                }
-                            }
+                        EdgeHandles {
+                            rx: player.sel.cx;
+                            ry: player.sel.cy;
+                            rw: player.sel.cw;
+                            rh: player.sel.ch;
+                            pw: srcview.width;
+                            ph: srcview.height;
+                            show: true;
+                            name: "picked area";
+                            set(x, y, w, h) => { root.crop-draw(root.selected-layer, x, y, w, h); }
                         }
                     }
                     // The box being drawn.
@@ -1211,19 +1286,42 @@ component Studio inherits Rectangle {
                             border-width: l.selected ? 2px : 1px;
                             border-color: l.selected ? Theme.accent-text : #ffffff40;
                         }
-                        if l.selected: Rectangle {
-                            x: parent.width - 18px;
-                            y: parent.height - 18px;
-                            width: 18px;
-                            height: 18px;
-                            background: Theme.accent;
-                            accessible-role: slider;
-                            accessible-label: "Resize layer " + l.label;
-                            TouchArea {
-                                mouse-cursor: nwse-resize;
-                                moved => {
-                                    if (self.pressed) {
-                                        root.layer-resize(i, l.dw + (self.mouse-x - self.pressed-x) / player.ow, l.dh + (self.mouse-y - self.pressed-y) / player.oh);
+                        EdgeHandles {
+                            rx: l.dx;
+                            ry: l.dy;
+                            rw: l.dw;
+                            rh: l.dh;
+                            pw: player.ow;
+                            ph: player.oh;
+                            show: l.selected;
+                            name: "layer " + l.label;
+                            set(x, y, w, h) => { root.layer-set(i, x, y, w, h); }
+                        }
+                    }
+                    // Seams: drag where two layers meet to resize both.
+                    for sm[k] in root.seams: Rectangle {
+                        x: sm.horizontal ? sm.from * parent.width : sm.pos * parent.width - 7px;
+                        y: sm.horizontal ? sm.pos * parent.height - 7px : sm.from * parent.height;
+                        width: sm.horizontal ? sm.len * parent.width : 14px;
+                        height: sm.horizontal ? 14px : sm.len * parent.height;
+                        accessible-role: slider;
+                        accessible-label: "Split between layers";
+                        Rectangle {
+                            width: sm.horizontal ? min(parent.width, 60px) : 6px;
+                            height: sm.horizontal ? 6px : min(parent.height, 60px);
+                            border-radius: 3px;
+                            background: sta.has-hover || sta.pressed ? Theme.accent-text : #ffffffc0;
+                            drop-shadow-blur: 3px;
+                            drop-shadow-color: #000000a0;
+                        }
+                        sta := TouchArea {
+                            mouse-cursor: sm.horizontal ? MouseCursor.ns-resize : MouseCursor.ew-resize;
+                            moved => {
+                                if (self.pressed) {
+                                    if (sm.horizontal) {
+                                        root.seam-drag(k, sm.pos + (self.mouse-y - self.pressed-y) / player.oh);
+                                    } else {
+                                        root.seam-drag(k, sm.pos + (self.mouse-x - self.pressed-x) / player.ow);
                                     }
                                 }
                             }
@@ -1414,6 +1512,15 @@ component Studio inherits Rectangle {
                         IconButton { y: 2px; size: 24px; label: "Remove layer"; icon: Icons.close; tint: Theme.dim; enabled: root.layers.length > 1; clicked => { root.layer-remove(i); } }
                     }
                 }
+                if root.layers.length > 0: HorizontalLayout {
+                    spacing: 4px;
+                    alignment: start;
+                    Text { text: "Shape"; color: Theme.dim; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                    Pill { text: "16:9"; font-size: 11px; clicked => { root.shape(16 / 9); } }
+                    Pill { text: "4:3"; font-size: 11px; clicked => { root.shape(4 / 3); } }
+                    Pill { text: "1:1"; font-size: 11px; clicked => { root.shape(1); } }
+                    Pill { text: "9:16"; font-size: 11px; clicked => { root.shape(9 / 16); } }
+                }
                 HorizontalLayout {
                     spacing: 4px;
                     alignment: start;
@@ -1569,6 +1676,7 @@ export component AppWindow inherits Window {
     in property <bool> studio-multi-layer;
     // Layout editor
     in property <[LayerData]> comp-layers;
+    in property <[SeamData]> comp-seams;
     in property <[string]> comp-addable;
     in property <float> comp-aspect: 1.7778;
     in property <int> comp-canvas;
@@ -1650,6 +1758,9 @@ export component AppWindow inherits Window {
     callback comp-crop-move(int, float, float);
     callback comp-crop-resize(int, float);
     callback comp-crop-draw(int, float, float, float, float);
+    callback comp-seam-drag(int, float);
+    callback comp-set-dest(int, float, float, float, float);
+    callback comp-shape(float);
     callback comp-add(int);
     callback comp-duplicate();
     callback comp-remove(int);
@@ -1901,6 +2012,10 @@ export component AppWindow inherits Window {
                         out-point: root.studio-out;
                         looping: root.studio-looping;
                         layers: root.comp-layers;
+                        seams: root.comp-seams;
+                        seam-drag(k, p) => { root.comp-seam-drag(k, p); }
+                        layer-set(i, x, y, w, h) => { root.comp-set-dest(i, x, y, w, h); }
+                        shape(r) => { root.comp-shape(r); }
                         canvas-aspect: root.comp-aspect;
                         canvas: root.comp-canvas;
                         selected-layer: root.comp-selected;

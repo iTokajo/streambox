@@ -18,7 +18,7 @@ cp assets/icon/icon.icns "$APP/Contents/Resources/icon.icns"
 LOG="$PWD/target/dev/app.log"
 cat > "$APP/Contents/MacOS/streambox" <<SH
 #!/bin/sh
-exec "\$(dirname "\$0")/streambox-bin" "\$@" >>"$LOG" 2>&1
+STREAMBOX_DEBUG=1 exec "\$(dirname "\$0")/streambox-bin" "\$@" >>"$LOG" 2>&1
 SH
 chmod +x "$APP/Contents/MacOS/streambox"
 cat > "$APP/Contents/Info.plist" <<PLIST
