@@ -1080,6 +1080,7 @@ fn main() -> anyhow::Result<()> {
     cb!(on_comp_resize, |a, i, w, h| a.comp_resize(i as usize, w, h));
     cb!(on_comp_crop_move, |a, i, x, y| a.comp_crop_move(i as usize, x, y));
     cb!(on_comp_crop_resize, |a, i, w| a.comp_crop_resize(i as usize, w));
+    cb!(on_comp_crop_draw, |a, i, x, y, w, h| a.comp_crop_draw(i as usize, x, y, w, h));
     cb!(on_comp_add, |a, k| a.comp_add(k as usize));
     cb!(on_comp_duplicate, |a| a.comp_duplicate());
     cb!(on_comp_remove, |a, i| a.comp_remove(i as usize));

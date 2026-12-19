@@ -314,7 +314,15 @@ impl App {
             .collect();
         drop(frames);
         let n = rows.len();
-        self.comp.model.set_vec(rows);
+        // Update rows in place: replacing the model would recreate the layer
+        // under the mouse and end a drag after its first step.
+        if self.comp.model.row_count() == n {
+            for (i, r) in rows.into_iter().enumerate() {
+                self.comp.model.set_row_data(i, r);
+            }
+        } else {
+            self.comp.model.set_vec(rows);
+        }
         ui.set_comp_canvas(self.comp.canvas.get() as i32);
         ui.set_comp_aspect(self.comp.canvas_aspect());
         ui.set_comp_selected(sel.min(n.saturating_sub(1)) as i32);
@@ -420,7 +428,7 @@ impl App {
     }
 
     pub fn comp_select(&self, i: usize) {
-        if i < self.comp.layers.borrow().len() {
+        if i < self.comp.layers.borrow().len() && i != self.comp.selected.get() {
             self.comp.selected.set(i);
             self.comp_sync();
         }
@@ -472,6 +480,50 @@ impl App {
             l.crop.w = w2;
         } else {
             l.crop.h = l.crop.w / ratio;
+        }
+        drop(layers);
+        self.comp_areas();
+        self.comp_sync();
+    }
+
+    /// A box drawn on the stream becomes the layer's area. The layer's
+    /// region takes the box's shape (unless it fills the whole output, which
+    /// keeps the output's shape and takes the box's surroundings).
+    pub fn comp_crop_draw(&self, i: usize, x: f32, y: f32, w: f32, h: f32) {
+        if w < 0.02 || h < 0.02 {
+            return;
+        }
+        let ca = self.comp.canvas_aspect();
+        let mut layers = self.comp.layers.borrow_mut();
+        let Some(l) = layers.get_mut(i) else { return };
+        let src = self.comp_src_aspect(l.source);
+        let drawn = clamp_rect(Rect { x, y, w, h });
+        if l.dest == Rect::FULL {
+            // Smallest output-shaped area that holds the drawn box.
+            let ratio = ca / src; // normalized w/h of an output-shaped crop
+            let (mut cw, mut ch) = (drawn.w, drawn.w / ratio);
+            if ch < drawn.h {
+                ch = drawn.h;
+                cw = ch * ratio;
+            }
+            let scale = (1.0f32).min(1.0 / cw.max(ch));
+            let (cw, ch) = (cw * scale, ch * scale);
+            l.crop = clamp_rect(Rect { x: drawn.x + drawn.w / 2.0 - cw / 2.0, y: drawn.y + drawn.h / 2.0 - ch / 2.0, w: cw, h: ch });
+        } else {
+            l.crop = drawn;
+            // Region shape = box shape (in pixels), keeping its width where possible.
+            let box_aspect = drawn.w / drawn.h * src;
+            let mut dw = l.dest.w;
+            let mut dh = dw * ca / box_aspect;
+            if dh > 1.0 - l.dest.y {
+                dh = 1.0 - l.dest.y;
+                dw = dh * box_aspect / ca;
+            }
+            if dw > 1.0 - l.dest.x {
+                dw = 1.0 - l.dest.x;
+                dh = dw * ca / box_aspect;
+            }
+            l.dest = clamp_rect(Rect { w: dw, h: dh, ..l.dest });
         }
         drop(layers);
         self.comp_areas();
@@ -606,7 +658,7 @@ impl App {
         self.comp_players();
         self.comp_sync();
         if k == 4 {
-            self.toast("Facecam + game: drag the top layer's box in Source view onto the facecam");
+            self.toast("Cam + game: draw a box around the facecam on the stream (left)");
         }
     }
 }
