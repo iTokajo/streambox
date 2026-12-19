@@ -699,6 +699,7 @@ impl App {
                     app.comp.nudge.borrow_mut().insert(id, new);
                     app.comp_follow(true);
                     app.comp_sync();
+                    app.comp_fit_range();
                     app.toast(&format!("Synced {name} by sound: {:+.2} s (match {:.0}%)", new, score * 100.0));
                 }
                 None => app.toast(&format!("{name}'s sound doesn't match the main stream; drag its track to line them up")),
@@ -867,6 +868,7 @@ impl App {
         self.comp_players();
         self.comp_follow(true);
         self.comp_sync();
+        self.comp_fit_range();
     }
 
     pub fn comp_undo(self: &Rc<Self>) {
@@ -894,6 +896,11 @@ impl App {
     /// A drag ended: hide guides, keep in/out inside the covered range.
     pub fn comp_gesture_end(&self) {
         self.comp_show_guides(Vec::new());
+        self.comp_fit_range();
+    }
+
+    /// Keeps in/out inside the part every layer covers.
+    fn comp_fit_range(&self) {
         let (c0, c1) = self.comp_coverage();
         if self.comp_layer_count() > 1 {
             self.studio_clamp_range(c0, c1);
@@ -1040,6 +1047,7 @@ impl App {
         self.comp.selected.set(self.comp.layers.borrow().len() - 1);
         self.comp_players();
         self.comp_sync();
+        self.comp_fit_range();
     }
 
     /// The selected layer again, as a second area of the same buffer (e.g. its facecam).
@@ -1170,6 +1178,7 @@ impl App {
         self.comp.audio.set(0);
         self.comp_players();
         self.comp_sync();
+        self.comp_fit_range();
         if k == 4 {
             self.toast("Cam + game: draw a box around the facecam on the stream (left)");
         }

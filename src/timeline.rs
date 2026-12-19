@@ -54,7 +54,7 @@ pub fn filmstrip(file: &Path, h: u32) -> Result<image::RgbaImage> {
     let out = ffmpeg()?
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-skip_frame", "nokey", "-i"])
         .arg(file)
-        .args(["-vsync", "vfr", "-vf", &format!("scale={w}:{h}"), "-an", "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+        .args(["-fps_mode", "vfr", "-vf", &format!("scale={w}:{h}"), "-an", "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
         .stdout(Stdio::piped())
         .output()?;
     let frame = (w * h * 4) as usize;
