@@ -230,6 +230,35 @@ component Pill inherits Rectangle {
     }
 }
 
+// A pill with a label (click) and a small × (remove).
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    in property <string> remove-label: "Remove";
+    callback clicked;
+    callback remove;
+    height: 30px;
+    width: chip-row.preferred-width;
+    border-radius: 15px;
+    background: root.active ? Theme.accent.with-alpha(0.25) : (cta.has-hover ? #3a3a42 : Theme.pill);
+    border-width: root.active ? 1px : 0px;
+    border-color: Theme.accent;
+    chip-row := HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 4px;
+        spacing: 2px;
+        Rectangle {
+            width: chip-text.preferred-width;
+            accessible-role: button;
+            accessible-label: root.text;
+            accessible-action-default => { root.clicked(); }
+            cta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+            chip-text := Text { text: root.text; color: Theme.text; font-size: 13px; font-weight: 600; }
+        }
+        IconButton { y: 4px; size: 22px; label: root.remove-label; icon: Icons.close; tint: Theme.dim; clicked => { root.remove(); } }
+    }
+}
+
 // A row of mutually exclusive choices.
 component Segmented inherits Rectangle {
     in property <[string]> options;
@@ -880,6 +909,8 @@ component Studio inherits Rectangle {
     in property <[ClipData]> clips;
     in property <string> hint;
     in property <string> placeholder: "Loading…";
+    in property <[SourceData]> segments;
+    in property <string> segments-total;
     in-out property <int> fmt: 0;
     in-out property <int> frame-kind: 0;
     in-out property <float> crop-x: 0.5;
@@ -906,6 +937,12 @@ component Studio inherits Rectangle {
     callback clip-reveal(int);
     callback open-folder();
     callback options-changed();
+    callback back();
+    callback discard(int);
+    callback clear();
+    callback add-segment();
+    callback remove-segment(int);
+    callback pick-segment(int);
 
     pure function fmt-time(t: float) -> string {
         if (t < 0) { return "–"; }
@@ -924,11 +961,15 @@ component Studio inherits Rectangle {
                 height: 30px;
                 spacing: 6px;
                 alignment: start;
-                if root.sources.length == 0: Text { text: root.hint; color: Theme.dim; vertical-alignment: center; }
-                for s[i] in root.sources: Pill {
+                Pill { text: "Back to streams"; icon: Icons.back; clicked => { root.back(); } }
+                Rectangle { width: 6px; }
+                if root.sources.length == 0: Text { text: root.hint; color: Theme.dim; vertical-alignment: center; overflow: elide; }
+                for s[i] in root.sources: Chip {
                     text: s.label;
                     active: s.active;
+                    remove-label: "Discard this grabbed clip";
                     clicked => { root.pick(i); }
+                    remove => { root.discard(i); }
                 }
             }
             player := Rectangle {
@@ -992,7 +1033,7 @@ component Studio inherits Rectangle {
             }
             // Timeline
             Rectangle {
-                height: 130px;
+                height: 172px;
                 background: Theme.panel;
                 border-radius: 6px;
                 VerticalLayout {
@@ -1076,10 +1117,44 @@ component Studio inherits Rectangle {
                         Pill { text: "Set in  I"; clicked => { root.set-in(); } }
                         Pill { text: "Set out  O"; clicked => { root.set-out(); } }
                         Pill { text: "Loop"; icon: Icons.loop; active: root.looping; clicked => { root.toggle-loop(); } }
+                        Pill { text: "Clear"; enabled: root.in-point >= 0 || root.out-point >= 0; clicked => { root.clear(); } }
                         Rectangle { horizontal-stretch: 1; }
                         Pill { text: "Last 15 s"; clicked => { root.last(15); } }
                         Pill { text: "Last 30 s"; clicked => { root.last(30); } }
                         Pill { text: "Last 60 s"; clicked => { root.last(60); } }
+                    }
+                    // Segments: several ranges joined into one clip.
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        height: 30px;
+                        Pill {
+                            text: "Add segment";
+                            icon: Icons.scissors;
+                            enabled: root.out-point > root.in-point && root.in-point >= 0;
+                            clicked => { root.add-segment(); }
+                        }
+                        if root.segments.length == 0: Text {
+                            text: "Join several moments into one clip: set in/out, Add segment, repeat.";
+                            color: Theme.dim;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                        Flickable {
+                            horizontal-stretch: 1;
+                            content-width: seg-row.preferred-width;
+                            seg-row := HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                for g[k] in root.segments: Chip {
+                                    text: g.label;
+                                    remove-label: "Remove segment";
+                                    clicked => { root.pick-segment(k); }
+                                    remove => { root.remove-segment(k); }
+                                }
+                            }
+                        }
+                        if root.segments.length > 0: Text { text: root.segments-total; color: Theme.accent-text; font-size: 12px; font-weight: 600; vertical-alignment: center; }
                     }
                 }
             }
@@ -1109,11 +1184,22 @@ component Studio inherits Rectangle {
                 Text { text: "Speed"; color: Theme.dim; font-size: 12px; font-weight: 600; }
                 Segmented { options: ["0.5×", "1×", "1.5×", "2×"]; selected <=> root.speed; changed-to => { root.options-changed(); } }
                 Text { text: "Multi-POV: add a second channel"; color: Theme.dim; font-size: 12px; font-weight: 600; }
-                Segmented { options: root.combine-options; selected <=> root.combine; changed-to => { root.options-changed(); } }
+                if root.combine-options.length > 1 && root.segments.length == 0: Segmented { options: root.combine-options; selected <=> root.combine; changed-to => { root.options-changed(); } }
+                if root.combine-options.length <= 1 || root.segments.length > 0: Text {
+                    text: root.segments.length > 0 ? "Not with joined segments." : "Open 2+ streams in Multi-view, then press Clip: every stream is grabbed at that moment and can be added here.";
+                    color: Theme.dim;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
                 if root.combine > 0: Segmented { options: ["Side by side", "Stacked 9:16"]; selected <=> root.combine-layout; changed-to => { root.options-changed(); } }
                 Text { text: "Name"; color: Theme.dim; font-size: 12px; font-weight: 600; }
                 name-box := LineEdit { height: 32px; text <=> root.clip-name; placeholder-text: "clip name"; }
-                if root.progress < 0: Pill { text: "Export"; primary: true; enabled: root.out-point > root.in-point; clicked => { root.export(); } }
+                if root.progress < 0: Pill {
+                    text: root.segments.length > 0 ? "Export " + root.segments.length + " joined segments" : "Export";
+                    primary: true;
+                    enabled: root.segments.length > 0 || root.out-point > root.in-point;
+                    clicked => { root.export(); }
+                }
                 if root.progress >= 0: HorizontalLayout {
                     spacing: 8px;
                     height: 30px;
@@ -1219,6 +1305,8 @@ export component AppWindow inherits Window {
     in property <float> studio-progress: -1;
     in property <string> studio-status;
     in property <[ClipData]> clips;
+    in property <[SourceData]> studio-segments;
+    in property <string> studio-segments-total;
     in-out property <int> studio-fmt: 0;
     in-out property <int> studio-frame-kind: 0;
     in-out property <float> studio-crop-x: 0.5;
@@ -1287,6 +1375,12 @@ export component AppWindow inherits Window {
     callback clip-open(int);
     callback clip-reveal(int);
     callback open-clips-folder();
+    callback studio-add-segment();
+    callback studio-remove-segment(int);
+    callback studio-pick-segment(int);
+    callback studio-clear();
+    callback studio-discard(int);
+    callback studio-back();
     callback settings-changed();
     callback login-start();
     callback login-cancel();
@@ -1316,9 +1410,13 @@ export component AppWindow inherits Window {
                 return reject;
             }
             if (e.text == Key.Escape) {
-                root.show-about = false;
-                root.show-settings = false;
-                if (root.show-login) { root.login-cancel(); }
+                if (root.show-about || root.show-settings || root.show-login) {
+                    root.show-about = false;
+                    root.show-settings = false;
+                    if (root.show-login) { root.login-cancel(); }
+                } else if (root.view == 2) {
+                    root.studio-back();
+                }
                 return accept;
             }
             if (root.view == 1) {
@@ -1336,6 +1434,7 @@ export component AppWindow inherits Window {
                 if (e.text == ",") { root.studio-step(-1); return accept; }
                 if (e.text == ".") { root.studio-step(1); return accept; }
                 if (e.text == "l") { root.studio-toggle-loop(); return accept; }
+                if (e.text == "a") { root.studio-add-segment(); return accept; }
                 if (e.text == Key.LeftArrow) { root.studio-seek(max(0, root.studio-position - 5)); return accept; }
                 if (e.text == Key.RightArrow) { root.studio-seek(root.studio-position + 5); return accept; }
                 return reject;
@@ -1558,6 +1657,14 @@ export component AppWindow inherits Window {
                         clip-reveal(i) => { root.clip-reveal(i); }
                         open-folder => { root.open-clips-folder(); }
                         options-changed => { root.studio-options-changed(); }
+                        segments: root.studio-segments;
+                        segments-total: root.studio-segments-total;
+                        back => { root.studio-back(); keys.focus(); }
+                        discard(i) => { root.studio-discard(i); }
+                        clear => { root.studio-clear(); }
+                        add-segment => { root.studio-add-segment(); }
+                        remove-segment(k) => { root.studio-remove-segment(k); }
+                        pick-segment(k) => { root.studio-pick-segment(k); }
                     }
                 }
             }

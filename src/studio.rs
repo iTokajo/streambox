@@ -21,6 +21,8 @@ enum Kind {
 }
 
 struct Source {
+    /// Stable id (segments refer to it; positions shift when one is discarded).
+    id: u64,
     label: String,
     channel: String,
     /// Sources grabbed at the same moment can be combined (multi-POV).
@@ -51,6 +53,10 @@ pub struct Studio {
     moments: Cell<u32>,
     /// After loading, set in/out to the last N seconds.
     pending_last: Cell<Option<f64>>,
+    /// Ranges to join into one clip: (source id, start, end).
+    segments: RefCell<Vec<(u64, f64, f64)>>,
+    segments_model: Rc<VecModel<SourceData>>,
+    next_id: Cell<u64>,
     /// The player is opening a file; seeks wait for it.
     loading: Cell<bool>,
     seek_on_load: Cell<Option<f64>>,
@@ -60,6 +66,8 @@ impl Studio {
     pub fn new(ui: &AppWindow) -> Self {
         let model = Rc::new(VecModel::default());
         let clips_model = Rc::new(VecModel::default());
+        let segments_model = Rc::new(VecModel::default());
+        ui.set_studio_segments(ModelRc::from(segments_model.clone()));
         ui.set_studio_sources(ModelRc::from(model.clone()));
         ui.set_clips(ModelRc::from(clips_model.clone()));
         Self {
@@ -82,6 +90,9 @@ impl Studio {
             combine_map: RefCell::new(Vec::new()),
             moments: Cell::new(0),
             pending_last: Cell::new(None),
+            segments: RefCell::new(Vec::new()),
+            segments_model,
+            next_id: Cell::new(1),
             loading: Cell::new(false),
             seek_on_load: Cell::new(None),
         }
@@ -116,13 +127,16 @@ impl App {
         m
     }
 
-    fn studio_push(&self, src: Source) -> usize {
+    fn studio_push(&self, mut src: Source) -> usize {
+        src.id = self.studio.next_id.get();
+        self.studio.next_id.set(src.id + 1);
         let mut sources = self.studio.sources.borrow_mut();
         if sources.len() >= MAX_SOURCES {
             let old = sources.remove(0);
             if let Kind::Snapshot { snap } = &old.kind {
                 let _ = std::fs::remove_file(&snap.path);
             }
+            self.studio.segments.borrow_mut().retain(|g| g.0 != old.id);
             if let Some(a) = self.studio.active.get() {
                 self.studio.active.set(a.checked_sub(1));
             }
@@ -152,7 +166,8 @@ impl App {
                 Ok(snap) => {
                     let label = format!("{name} · {} · {}", clock(snap.start_time + snap.duration), api::fmt_duration(snap.duration));
                     let duration = snap.duration;
-                    let i = self.studio_push(Source { label, channel: name, group: moment, kind: Kind::Snapshot { snap }, duration });
+                    let i = self.studio_push(Source {
+                id: 0, label, channel: name, group: moment, kind: Kind::Snapshot { snap }, duration });
                     if k == clicked {
                         open = Some(i);
                     }
@@ -179,6 +194,7 @@ impl App {
         let mut open = None;
         for (k, name) in names.into_iter().enumerate() {
             let i = self.studio_push(Source {
+                id: 0,
                 label: format!("{name} · 2:00"),
                 channel: name,
                 group: moment,
@@ -208,6 +224,7 @@ impl App {
         let label = format!("{channel} · past broadcast");
         let demo = self.demo();
         let i = self.studio_push(Source {
+                id: 0,
             label,
             channel: if title.is_empty() { channel } else { title },
             group: 0,
@@ -567,8 +584,22 @@ impl App {
             size: SIZES[(ui.get_studio_size().max(0) as usize).min(3)],
             speed: SPEEDS[(ui.get_studio_speed().max(0) as usize).min(3)],
             combine: combine_kind,
+            parts: Vec::new(),
             out: Default::default(),
         };
+        // Joined segments replace the single range (and multi-POV).
+        for &(id, a, b) in self.studio.segments.borrow().iter() {
+            let src = sources.iter().find(|s| s.id == id)?;
+            let path = match &src.kind {
+                Kind::Snapshot { snap } => snap.path.to_string_lossy().into_owned(),
+                Kind::Vod { export_url, .. } if !export_url.is_empty() => export_url.clone(),
+                _ => return None,
+            };
+            spec.parts.push((path, a, b));
+        }
+        if !spec.parts.is_empty() {
+            spec.combine = clip::Combine::None;
+        }
         let name = ui.get_studio_name().to_string();
         spec.out = clip::unique_path(&clip::clips_dir(), &name, spec.extension());
         Some(spec)
@@ -580,7 +611,8 @@ impl App {
             && ui.get_studio_frame_kind() == 0
             && ui.get_studio_size() == 0
             && ui.get_studio_speed() == 1
-            && ui.get_studio_combine() == 0;
+            && ui.get_studio_combine() == 0
+            && self.studio.segments.borrow().is_empty();
         ui.set_studio_can_copy(can_copy);
         if !can_copy && ui.get_studio_cut() == 0 {
             ui.set_studio_cut(1);
@@ -592,7 +624,8 @@ impl App {
         if self.studio.job.borrow().is_some() {
             return;
         }
-        if self.studio.in_pt.get() < 0.0 || self.studio.out_pt.get() <= self.studio.in_pt.get() {
+        let has_segments = !self.studio.segments.borrow().is_empty();
+        if !has_segments && (self.studio.in_pt.get() < 0.0 || self.studio.out_pt.get() <= self.studio.in_pt.get()) {
             ui.set_studio_status("Set an in and an out point first (I and O)".into());
             return;
         }
@@ -630,6 +663,129 @@ impl App {
                 ui.set_studio_status(format!("{e}").into());
             }
         }
+    }
+
+    fn studio_sync_segments(&self) {
+        let sources = self.studio.sources.borrow();
+        let segs = self.studio.segments.borrow();
+        let multi_source = segs.iter().any(|g| g.0 != segs[0].0);
+        let v: Vec<SourceData> = segs
+            .iter()
+            .enumerate()
+            .map(|(k, &(id, a, b))| {
+                let who = sources.iter().find(|s| s.id == id).map(|s| s.channel.clone()).unwrap_or_default();
+                SourceData {
+                    label: format!(
+                        "{}. {}{}–{} ({:.1} s)",
+                        k + 1,
+                        if multi_source { format!("{who} ") } else { String::new() },
+                        api::fmt_duration(a),
+                        api::fmt_duration(b),
+                        b - a
+                    )
+                    .into(),
+                    active: false,
+                }
+            })
+            .collect();
+        let total: f64 = segs.iter().map(|g| g.2 - g.1).sum();
+        drop((sources, segs));
+        let n = v.len();
+        self.studio.segments_model.set_vec(v);
+        self.ui().set_studio_segments_total(
+            if n == 0 { "".into() } else { format!("{n} segment{} joined · {:.1} s", if n == 1 { "" } else { "s" }, total).into() },
+        );
+        self.studio_options_changed();
+    }
+
+    /// Adds the current in/out range as the next segment of a joined clip.
+    pub fn studio_add_segment(&self) {
+        let (a, b) = (self.studio.in_pt.get(), self.studio.out_pt.get());
+        let Some(id) = self.studio.active.get().and_then(|i| self.studio.sources.borrow().get(i).map(|s| s.id)) else { return };
+        if a < 0.0 || b <= a {
+            self.ui().set_studio_status("Set an in and an out point first (I and O), then add it".into());
+            return;
+        }
+        self.studio.segments.borrow_mut().push((id, a, b));
+        self.ui().set_studio_status("".into());
+        self.studio_sync_segments();
+    }
+
+    pub fn studio_remove_segment(&self, k: usize) {
+        if k < self.studio.segments.borrow().len() {
+            self.studio.segments.borrow_mut().remove(k);
+            self.studio_sync_segments();
+        }
+    }
+
+    /// Shows a segment again: its source, with in/out on its range.
+    pub fn studio_pick_segment(self: &Rc<Self>, k: usize) {
+        let Some((id, a, b)) = self.studio.segments.borrow().get(k).copied() else { return };
+        let Some(i) = self.studio.sources.borrow().iter().position(|s| s.id == id) else { return };
+        if self.studio.active.get() != Some(i) {
+            self.studio_activate(i);
+        }
+        self.studio.in_pt.set(a);
+        self.studio.out_pt.set(b);
+        self.studio_apply_loop();
+        self.studio_seek(a);
+    }
+
+    /// Forgets the in/out selection.
+    pub fn studio_clear(&self) {
+        self.studio.in_pt.set(-1.0);
+        self.studio.out_pt.set(-1.0);
+        self.studio.looping.set(false);
+        self.studio_apply_loop();
+        self.studio_sync();
+    }
+
+    /// Throws away a grabbed buffer (or closes a broadcast) and its segments.
+    pub fn studio_discard(self: &Rc<Self>, i: usize) {
+        if i >= self.studio.sources.borrow().len() {
+            return;
+        }
+        let old = self.studio.sources.borrow_mut().remove(i);
+        if let Kind::Snapshot { snap } = &old.kind {
+            let _ = std::fs::remove_file(&snap.path);
+        }
+        self.studio.segments.borrow_mut().retain(|g| g.0 != old.id);
+        self.studio_sync_segments();
+        let n = self.studio.sources.borrow().len();
+        match self.studio.active.get() {
+            Some(a) if a == i => {
+                if n > 0 {
+                    self.studio_activate(i.min(n - 1));
+                } else {
+                    self.studio.active.set(None);
+                    if let Some(p) = self.studio.player.borrow().as_ref() {
+                        p.stop();
+                    }
+                    let ui = self.ui();
+                    ui.set_studio_title("".into());
+                    ui.set_studio_has_frame(false);
+                    ui.set_studio_combine_options(ModelRc::new(VecModel::from(vec![SharedString::from("Off")])));
+                    self.studio.duration.set(0.0);
+                    self.studio.position.set(0.0);
+                    self.studio_clear();
+                    self.studio_sync_sources();
+                }
+            }
+            Some(a) if a > i => {
+                self.studio.active.set(Some(a - 1));
+                self.studio_sync_sources();
+            }
+            _ => self.studio_sync_sources(),
+        }
+    }
+
+    /// Leaves the studio for the streams (or browsing, with none open).
+    pub fn studio_back(self: &Rc<Self>) {
+        if let Some(p) = self.studio.player.borrow().as_ref() {
+            p.set_paused(true);
+        }
+        self.ui().set_view(if self.mv.is_empty() { 0 } else { 1 });
+        self.view_changed();
     }
 
     pub fn studio_cancel(&self) {

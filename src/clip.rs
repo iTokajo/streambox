@@ -58,12 +58,19 @@ pub struct Spec {
     pub size: u32,
     pub speed: f64,
     pub combine: Combine,
+    /// Several ranges joined into one clip, in order: (source, start, end).
+    /// When set, they replace `inputs`/`start`/`end` (and multi-POV).
+    pub parts: Vec<(String, f64, f64)>,
     pub out: PathBuf,
 }
 
 impl Spec {
     pub fn duration(&self) -> f64 {
-        (self.end - self.start).max(0.0)
+        if self.parts.is_empty() {
+            (self.end - self.start).max(0.0)
+        } else {
+            self.parts.iter().map(|p| (p.2 - p.1).max(0.0)).sum()
+        }
     }
 
     /// Fast (stream copy) is only possible for a plain MP4 cut.
@@ -73,6 +80,7 @@ impl Spec {
             && self.size == 0
             && (self.speed - 1.0).abs() < 1e-6
             && (self.combine == Combine::None || self.inputs.len() < 2)
+        && self.parts.is_empty()
     }
 
     pub fn extension(&self) -> &'static str {
@@ -87,6 +95,9 @@ impl Spec {
 
 /// ffmpeg arguments for `spec` (without the program name).
 pub fn args(spec: &Spec) -> Result<Vec<String>> {
+    if !spec.parts.is_empty() {
+        return parts_args(spec);
+    }
     if spec.inputs.is_empty() {
         bail!("Nothing to export");
     }
@@ -176,6 +187,88 @@ pub fn args(spec: &Spec) -> Result<Vec<String>> {
     if (spec.speed - 1.0).abs() > 1e-6 {
         a.extend(["-af".into(), atempo(spec.speed)]);
     }
+    match spec.format {
+        Format::WebM => a.extend(
+            ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-row-mt", "1", "-deadline", "good", "-cpu-used", "4", "-c:a", "libopus", "-b:a", "128k"]
+                .map(String::from),
+        ),
+        _ => a.extend(
+            ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart"]
+                .map(String::from),
+        ),
+    }
+    a.push(spec.out.to_string_lossy().into_owned());
+    Ok(a)
+}
+
+/// Several ranges joined: each is cut, scaled onto one canvas (sources can
+/// differ in size), joined with the concat filter, then framed like a single clip.
+fn parts_args(spec: &Spec) -> Result<Vec<String>> {
+    if spec.parts.iter().any(|p| p.2 - p.1 < 0.1) {
+        bail!("Every segment needs an out point after its in point");
+    }
+    let mut a: Vec<String> = vec!["-hide_banner".into(), "-y".into(), "-nostdin".into(), "-loglevel".into(), "error".into()];
+    a.extend(["-progress".into(), "pipe:1".into(), "-nostats".into()]);
+    for (src, start, end) in &spec.parts {
+        a.extend(["-ss".into(), format!("{:.3}", start.max(0.0)), "-t".into(), format!("{:.3}", end - start), "-i".into(), src.clone()]);
+    }
+    let n = spec.parts.len();
+    let audio_only = spec.format == Format::Audio;
+    let mut graph = String::new();
+    for i in 0..n {
+        if !audio_only {
+            graph.push_str(&format!(
+                "[{i}:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=60[v{i}];"
+            ));
+        }
+        graph.push_str(&format!("[{i}:a]aresample=48000,aformat=channel_layouts=stereo[a{i}];"));
+    }
+    for i in 0..n {
+        if !audio_only {
+            graph.push_str(&format!("[v{i}]"));
+        }
+        graph.push_str(&format!("[a{i}]"));
+    }
+    graph.push_str(&format!("concat=n={n}:v={}:a=1", if audio_only { 0 } else { 1 }));
+    graph.push_str(if audio_only { "[ac]" } else { "[vc][ac]" });
+    let tempo = (spec.speed - 1.0).abs() > 1e-6;
+    if tempo {
+        graph.push_str(&format!(";[ac]{}[ao]", atempo(spec.speed)));
+    } else {
+        graph.push_str(";[ac]anull[ao]");
+    }
+    if audio_only {
+        a.extend(["-filter_complex".into(), graph, "-map".into(), "[ao]".into()]);
+        a.extend(["-c:a", "aac", "-b:a", "192k"].map(String::from));
+        a.push(spec.out.to_string_lossy().into_owned());
+        return Ok(a);
+    }
+    // Frame, size and speed, as for a single range.
+    let cx = spec.crop_x.clamp(0.0, 1.0);
+    let crop = match spec.frame {
+        Frame::Original => String::new(),
+        Frame::Vertical => format!("crop=ih*9/16:ih:(iw-ih*9/16)*{cx:.4}:0,"),
+        Frame::Square => format!("crop=ih:ih:(iw-ih)*{cx:.4}:0,"),
+    };
+    let scale = if spec.size > 0 {
+        let s = even(spec.size);
+        match spec.frame {
+            Frame::Original => format!("scale=-2:{s},"),
+            Frame::Vertical => format!("scale={s}:{}:flags=lanczos,", even(s * 16 / 9)),
+            Frame::Square => format!("scale={s}:{s},"),
+        }
+    } else {
+        String::new()
+    };
+    let speed_v = if tempo { format!(",setpts=PTS/{:.4}", spec.speed) } else { String::new() };
+    graph.push_str(&format!(";[vc]{crop}{scale}setsar=1{speed_v}[v0]"));
+    if spec.format == Format::Gif {
+        graph.push_str(";[v0]fps=12,scale='if(gte(iw\\,ih)\\,min(480\\,iw)\\,-2)':'if(gte(iw\\,ih)\\,-2\\,min(480\\,ih))':flags=lanczos,split[g1][g2];[g1]palettegen=stats_mode=diff[p];[g2][p]paletteuse=dither=bayer:bayer_scale=4[vg]");
+        a.extend(["-filter_complex".into(), graph, "-map".into(), "[vg]".into(), "-loop".into(), "0".into()]);
+        a.push(spec.out.to_string_lossy().into_owned());
+        return Ok(a);
+    }
+    a.extend(["-filter_complex".into(), graph, "-map".into(), "[v0]".into(), "-map".into(), "[ao]".into()]);
     match spec.format {
         Format::WebM => a.extend(
             ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-row-mt", "1", "-deadline", "good", "-cpu-used", "4", "-c:a", "libopus", "-b:a", "128k"]
@@ -401,8 +494,25 @@ mod tests {
             size: 0,
             speed: 1.0,
             combine: Combine::None,
+            parts: Vec::new(),
             out: "out.mp4".into(),
         }
+    }
+
+    #[test]
+    fn joined_segments() {
+        let mut s = spec();
+        s.parts = vec![("a.ts".into(), 10.0, 20.0), ("b.mp4".into(), 5.0, 8.5)];
+        assert!((s.duration() - 13.5).abs() < 1e-9);
+        assert!(!s.can_copy());
+        let a = joined(&s);
+        assert!(a.contains("-ss 10.000 -t 10.000 -i a.ts") && a.contains("-ss 5.000 -t 3.500 -i b.mp4"), "{a}");
+        assert!(a.contains("[v0][a0][v1][a1]concat=n=2:v=1:a=1[vc][ac]"), "{a}");
+        assert!(a.contains("-map [v0] -map [ao]"), "{a}");
+        s.format = Format::Audio;
+        assert!(joined(&s).contains("[a0][a1]concat=n=2:v=0:a=1[ac]"));
+        s.parts[1].2 = 5.0;
+        assert!(args(&s).is_err());
     }
 
     fn joined(s: &Spec) -> String {

@@ -1064,6 +1064,12 @@ fn main() -> anyhow::Result<()> {
     cb!(on_studio_cancel, |a| a.studio_cancel());
     cb!(on_studio_options_changed, |a| a.studio_options_changed());
     cb!(on_clip_open, |a, i| a.clip_open(i as usize));
+    cb!(on_studio_add_segment, |a| a.studio_add_segment());
+    cb!(on_studio_remove_segment, |a, i| a.studio_remove_segment(i as usize));
+    cb!(on_studio_pick_segment, |a, i| a.studio_pick_segment(i as usize));
+    cb!(on_studio_clear, |a| a.studio_clear());
+    cb!(on_studio_discard, |a, i| a.studio_discard(i as usize));
+    cb!(on_studio_back, |a| a.studio_back());
     cb!(on_clip_reveal, |a, i| a.clip_reveal(i as usize));
     cb!(on_open_clips_folder, |_a| {
         let dir = clip::clips_dir();
