@@ -1,0 +1,33 @@
+<!doctype html><html><head><meta charset=utf-8><link rel=stylesheet href=style.css><style>
+.mv{flex:1;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:4px;padding:4px;background:#000}
+.pane{position:relative;border-radius:4px;overflow:hidden;outline:2px solid transparent}
+.pane.focus{outline:3px solid #9147ff}
+.ph{position:absolute;left:0;right:0;top:0;padding:8px 10px;display:flex;align-items:center;gap:8px;background:linear-gradient(#000b,#0000);font-size:13px}
+.pf{position:absolute;left:0;right:0;bottom:0;padding:8px 10px;display:flex;align-items:center;gap:10px;background:linear-gradient(#0000,#000c);font-size:12px}
+.spk{position:absolute;right:10px;top:10px;background:#9147ff;border-radius:9000px;padding:2px 10px;font-weight:700;font-size:12px}
+.mute{position:absolute;right:10px;top:10px;background:#000a;border-radius:9000px;padding:2px 10px;font-size:12px;color:#adadb8}
+.vol{width:90px;height:4px;background:#53535f;border-radius:2px;position:relative}.vol i{position:absolute;left:0;top:0;bottom:0;width:70%;background:#bf94ff;border-radius:2px}
+.buf{margin-left:auto;color:#adadb8}.clip{background:#9147ff;border-radius:9000px;padding:2px 10px;font-weight:700;color:#fff}
+.chat{width:340px;background:#18181b;border-left:1px solid #323239;display:flex;flex-direction:column;flex:none}
+.chat h3{font-size:13px;text-align:center;padding:12px;border-bottom:1px solid #323239;font-weight:600}
+.msg{padding:4px 16px;line-height:22px}.n{font-weight:700}
+.key{background:#2f2f35;border-radius:4px;padding:0 5px;font-size:11px;color:#adadb8}
+</style></head><body>
+<div class=top><span class=tab>Live</span><span class=tab>Categories</span><span class=tab>Favorites</span><div class=search>Add a channel to multi-view…</div><span class="btn ghost">Layout: 2×2 ▾</span><span class="btn ghost">💬 Chat</span><span class="btn ghost">✂ Clip studio · 2</span></div>
+<div class=main><div class=mv>
+<div class="pane g1 focus"><div class=ph><span class=live style="position:static">LIVE</span><b>PGL</b><span class=dim>main stage · 1080p60</span></div><span class=spk>🔊 Audio</span><div class=pf><span class=key>1</span>⏸<div class=vol><i></i></div><span class=buf>● buffer 2:00 · source</span><span class=clip>✂ Clip 30s</span></div></div>
+<div class="pane g2"><div class=ph><span class=live style="position:static">LIVE</span><b>PGL_B</b><span class=dim>B stream · 720p</span></div><span class=mute>🔇 muted · click to hear</span><div class=pf><span class=key>2</span>⏸<span class=buf>● buffer 2:00</span><span class=clip>✂</span></div></div>
+<div class="pane g3"><div class=ph><span class=live style="position:static">LIVE</span><b>ohnePixel</b><span class=dim>co-stream · 720p</span></div><span class=mute>🔇 muted</span><div class=pf><span class=key>3</span>⏸<span class=buf>● buffer 2:00</span><span class=clip>✂</span></div></div>
+<div class="pane g4"><div class=ph><span class=live style="position:static">LIVE</span><b>player_pov_s1mple</b><span class=dim>POV · 480p</span></div><span class=mute>🔇 muted</span><div class=pf><span class=key>4</span>⏸<span class=buf>● buffer 2:00</span><span class=clip>✂</span></div></div>
+</div>
+<div class=chat><h3>Chat · PGL ▾</h3>
+<div class=msg><span class=n style="color:#ff7e00">kenta3110</span>: that clutch was insane</div>
+<div class=msg><span class=n style="color:#00d8ff">okoge2</span>: CLIP IT</div>
+<div class=msg><span class=n style="color:#b5fb29">nap125</span>: 1v3 with 12 hp lmao</div>
+<div class=msg><span class=n style="color:#9acd32">motokura</span>: B stream has the better angle</div>
+<div class=msg><span class=n style="color:#8a2be2">pokemotii</span>: GG</div>
+<div class=msg><span class=n style="color:#ff4500">reolemon</span>: map 3 next?</div>
+<div class=msg><span class=n style="color:#daa520">hiron_3</span>: who's casting today</div>
+<div class=msg><span class=n style="color:#00d8ff">jbeleven</span>: the POV cam is a different game entirely</div>
+<div style="margin-top:auto;padding:12px;color:#adadb8;font-size:12px;border-top:1px solid #323239">Read-only chat · sign in later to talk</div></div>
+</div></body></html>

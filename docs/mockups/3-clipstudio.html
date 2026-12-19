@@ -1,0 +1,35 @@
+<!doctype html><html><head><meta charset=utf-8><link rel=stylesheet href=style.css><style>
+.studio{flex:1;display:flex;gap:16px;padding:16px}
+.left{flex:1;display:flex;flex-direction:column;gap:12px}
+.player{flex:1;border-radius:6px;position:relative}
+.crop{position:absolute;top:0;bottom:0;left:38%;width:18%;outline:2px dashed #bf94ff;background:#9147ff22}
+.tl{background:#18181b;border-radius:6px;padding:12px 14px}
+.track{height:54px;border-radius:4px;background:repeating-linear-gradient(90deg,#26262c 0 60px,#2f2f35 60px 120px);position:relative;margin:8px 0}
+.sel{position:absolute;left:52%;width:22%;top:0;bottom:0;background:#9147ff44;border-left:4px solid #9147ff;border-right:4px solid #9147ff}
+.head{position:absolute;left:60%;top:-6px;bottom:-6px;width:2px;background:#fff}
+.ad{position:absolute;left:12%;width:6%;top:0;bottom:0;background:repeating-linear-gradient(45deg,#53535f55 0 6px,#0000 6px 12px)}
+.ctrl{display:flex;gap:8px;align-items:center;font-size:13px}
+.right{width:320px;background:#18181b;border-radius:6px;padding:16px;display:flex;flex-direction:column;gap:12px}
+.right h3{font-size:15px}.lab{font-size:12px;color:#adadb8;font-weight:600;margin-bottom:4px}
+.seg{display:flex;background:#0e0e10;border-radius:6px;padding:3px;gap:3px}.seg span{flex:1;text-align:center;padding:4px 0;border-radius:4px;font-size:12px;font-weight:600;color:#adadb8}.seg .on{background:#9147ff;color:#fff}
+.field{background:#0e0e10;border:1px solid #3b3b44;border-radius:6px;padding:6px 10px;font-size:13px}
+.lib{display:flex;gap:10px;align-items:center;font-size:12px}.lib .t{width:72px;height:40px;border-radius:4px;flex:none}
+</style></head><body>
+<div class=top><span class=tab>Live</span><span class=tab>Categories</span><span class=tab>Favorites</span><div class=search>Search…</div><span class="btn ghost">▦ Multi-view · 4</span><span class="btn ghost" style="outline:2px solid #9147ff">✂ Clip studio · 2</span></div>
+<div class=studio><div class=left>
+<div class="player g1"><span class=live style="background:#2f2f35">REPLAY · PGL · 2:00 buffer</span><div class=crop></div></div>
+<div class=tl><div class=ctrl><b>In 1:02.40</b><span class=dim>→</span><b>Out 1:28.90</b><span class=dim>· 26.5 s</span><span style="margin-left:auto" class=dim>ad break (left out)</span></div>
+<div class=track><div class=ad></div><div class=sel></div><div class=head></div></div>
+<div class=ctrl><span class="btn ghost">⏮</span><span class="btn ghost">◀ frame</span><span class=btn>▶ Preview loop</span><span class="btn ghost">frame ▶</span><span class="btn ghost">[ I</span><span class="btn ghost">O ]</span><span class=dim style="margin-left:auto">0:00 ─────────────── 2:00 (live edge)</span></div></div>
+</div>
+<div class=right><h3>Export clip</h3>
+<div><div class=lab>Format</div><div class=seg><span class=on>MP4</span><span>WebM</span><span>GIF</span><span>Audio</span></div></div>
+<div><div class=lab>Frame</div><div class=seg><span>16:9</span><span class=on>9:16</span><span>1:1</span></div></div>
+<div><div class=lab>Cut</div><div class=seg><span>Fast (keyframes)</span><span class=on>Precise</span></div></div>
+<div><div class=lab>Resolution · speed</div><div class=seg><span class=on>1080p</span><span>720p</span><span>1×</span><span>0.5×</span></div></div>
+<div><div class=lab>Name</div><div class=field>PGL 1v3 clutch</div></div>
+<span class=btn style="text-align:center;padding:9px">Export to ~/Movies/Streambox</span>
+<div class=lab style="margin-top:6px">Recent clips</div>
+<div class=lib><div class="t g3"></div><div><b>ohnePixel reaction</b><div class=dim>0:18 · MP4 · 24 MB</div></div></div>
+<div class=lib><div class="t g2"></div><div><b>B-stream angle</b><div class=dim>0:09 · GIF · 6 MB</div></div></div>
+</div></div></body></html>
